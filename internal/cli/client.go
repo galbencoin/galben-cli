@@ -38,14 +38,17 @@ var remoteErrors = map[string]struct {
 	status  int
 	message string
 }{
-	"invalid_request":  {400, "invalid RPC request"},
-	"unauthorized":     {401, "RPC authentication required"},
-	"forbidden":        {403, "RPC permission denied"},
-	"method_not_found": {404, "unknown RPC method"},
-	"rate_limit":       {429, "RPC request limit reached"},
-	"unavailable":      {503, "RPC operation unavailable"},
-	"timeout":          {504, "RPC request timed out"},
-	"response_limit":   {500, "RPC response unavailable"},
+	"invalid_request":            {400, "invalid RPC request"},
+	"unauthorized":               {401, "RPC authentication required"},
+	"forbidden":                  {403, "RPC permission denied"},
+	"method_not_found":           {404, "unknown RPC method"},
+	"rate_limit":                 {429, "RPC request limit reached"},
+	"unavailable":                {503, "RPC operation unavailable"},
+	"timeout":                    {504, "RPC request timed out"},
+	"response_limit":             {500, "RPC response unavailable"},
+	"page_too_large":             {413, "RPC page too large; request fewer records"},
+	"wallet_indexes_required":    {503, "wallet synchronization requires transaction and address indexes"},
+	"wallet_backend_unavailable": {503, "wallet backend unavailable or tip changed; retry"},
 }
 
 type dialFunc func(context.Context, string, string) (net.Conn, error)
@@ -116,9 +119,13 @@ func readToken(path string) ([]byte, error) {
 }
 
 func request(ctx context.Context, dial dialFunc, token []byte, method string, timeout time.Duration) (any, error) {
+	return requestWithParams(ctx, dial, token, method, timeout, nil)
+}
+
+func requestWithParams(ctx context.Context, dial dialFunc, token []byte, method string, timeout time.Duration, params *rpc.Params) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	body, err := json.Marshal(rpc.Request{Version: rpc.Version, Method: method})
+	body, err := json.Marshal(rpc.Request{Version: rpc.Version, Method: method, Params: params})
 	if err != nil {
 		return nil, errResponse
 	}
@@ -281,11 +288,44 @@ func validResult(method string, value any) bool {
 	case "stop":
 		stopping, ok := obj["Stopping"].(bool)
 		return ok && stopping
+	case "wallet.addresses":
+		rows, ok := obj["Addresses"].([]any)
+		if !ok || !isUint(obj["Offset"]) || !isUint(obj["Limit"]) || !isUint(obj["Total"]) {
+			return false
+		}
+		for _, row := range rows {
+			entry, ok := row.(map[string]any)
+			if !ok || !isUint(entry["Index"]) || !isString(entry["Address"]) {
+				return false
+			}
+			if _, ok := entry["Archived"].(bool); !ok {
+				return false
+			}
+		}
+		return true
+	case "wallet.balance":
+		balance, ok := obj["Balance"].(map[string]any)
+		if !ok || !walletTipResult(obj) || !isString(obj["Address"]) {
+			return false
+		}
+		for _, name := range []string{"Total", "Available", "Locked", "Immature", "PendingIncoming", "PendingOutgoing", "Spendable"} {
+			if !isString(balance[name]) {
+				return false
+			}
+		}
+		return true
+	case "wallet.history", "wallet.pending":
+		_, ok := obj["Records"].([]any)
+		return ok && walletTipResult(obj) && isString(obj["Scope"]) && isUint(obj["Offset"]) && isUint(obj["Limit"])
 	case "mining.status", "wallet.status":
 		enabled, ok := obj["Enabled"].(bool)
 		return ok && (method != "wallet.status" || !enabled || isString(obj["Mode"]))
 	}
 	return false
+}
+
+func walletTipResult(obj map[string]any) bool {
+	return isString(obj["ChainID"]) && isString(obj["Genesis"]) && isString(obj["Tip"]) && isUint(obj["Height"])
 }
 
 func isString(v any) bool { _, ok := v.(string); return ok }

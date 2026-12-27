@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"galben.org/rpc"
 )
 
 const (
@@ -32,6 +34,9 @@ Options (before command):
   --token-file PATH   Private file containing one RPC token (required)
   --json              Print the JSON result instead of human-readable text
   --timeout DURATION  Total request timeout (default 8s, maximum 30s)
+  --address ADDRESS   Owned address (wallet balance only)
+  --offset N          Page offset (wallet addresses/history/pending, default 0)
+  --limit N           Page limit (wallet addresses/history/pending, default 100, 1-1000)
   --help, -h          Show help without opening files or sockets
 
 Commands:
@@ -43,6 +48,10 @@ Commands:
   stop               Request daemon shutdown (stop permission)
   mining status      Mining configuration (mining permission)
   wallet status      Wallet mode (wallet permission)
+  wallet addresses   Public addresses and archive state (wallet permission)
+  wallet balance     Global or per-address balance (wallet permission)
+  wallet history     Retained and cached movements (wallet permission)
+  wallet pending     Observed pending movements (wallet permission)
 `
 
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -50,7 +59,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect func(string) (dialFunc, error)) int {
-	var socket, tokenFile string
+	var socket, tokenFile, address string
+	var offset, limit int
 	var jsonOutput, help bool
 	var timeout time.Duration
 	flags := flag.NewFlagSet("galben-cli", flag.ContinueOnError)
@@ -59,6 +69,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 	flags.StringVar(&tokenFile, "token-file", "", "")
 	flags.BoolVar(&jsonOutput, "json", false, "")
 	flags.DurationVar(&timeout, "timeout", 8*time.Second, "")
+	flags.StringVar(&address, "address", "", "")
+	flags.IntVar(&offset, "offset", 0, "")
+	flags.IntVar(&limit, "limit", 100, "")
 	flags.BoolVar(&help, "help", false, "")
 	flags.BoolVar(&help, "h", false, "")
 	if err := flags.Parse(args); err != nil {
@@ -74,6 +87,26 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 	if method == "" || !filepath.IsAbs(socket) || tokenFile == "" || timeout <= 0 || timeout > 30*time.Second {
 		return diagnostic(stderr, ExitUsage, "Invalid command or options; see --help")
 	}
+	var params *rpc.Params
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "address", "offset", "limit":
+			if params == nil {
+				params = &rpc.Params{}
+			}
+			switch f.Name {
+			case "address":
+				params.Address = &address
+			case "offset":
+				params.Offset = &offset
+			case "limit":
+				params.Limit = &limit
+			}
+		}
+	})
+	if err := rpc.ValidateParams(method, params); err != nil {
+		return diagnostic(stderr, ExitUsage, "Invalid command parameters; see --help")
+	}
 	token, err := readToken(tokenFile)
 	if err != nil {
 		return diagnostic(stderr, ExitLocal, errToken.Error())
@@ -83,7 +116,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 	if err != nil {
 		return diagnostic(stderr, ExitUnavailable, errSocket.Error())
 	}
-	result, err := request(ctx, dial, token, method, timeout)
+	result, err := requestWithParams(ctx, dial, token, method, timeout, params)
 	if err != nil {
 		var remote remoteError
 		if errors.As(err, &remote) {
@@ -127,7 +160,7 @@ func command(args []string) string {
 		if len(args) == 1 {
 			return args[0]
 		}
-	case "blockchain info", "mempool info", "mining status", "wallet status":
+	case "blockchain info", "mempool info", "mining status", "wallet status", "wallet addresses", "wallet balance", "wallet history", "wallet pending":
 		if len(args) == 2 {
 			return args[0] + "." + args[1]
 		}

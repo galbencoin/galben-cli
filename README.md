@@ -42,6 +42,10 @@ appropriate. The client does not write any files or store credentials.
 ./galben-cli --socket /private/a/rpc.sock --token-file /private/a/read.token mempool info
 ./galben-cli --socket /private/a/rpc.sock --token-file /private/a/mining.token mining status
 ./galben-cli --socket /private/a/rpc.sock --token-file /private/a/wallet.token wallet status
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/wallet.token --offset 0 --limit 50 wallet addresses
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/wallet.token --json wallet balance
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/wallet.token --limit 20 wallet history
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/wallet.token wallet pending
 ./galben-cli --socket /private/b/rpc.sock --token-file /private/b/read.token status
 ./galben-cli --socket /private/a/rpc.sock --token-file /private/a/stop.token stop
 ./galben-cli --socket /private/b/rpc.sock --token-file /private/b/read.token status
@@ -51,7 +55,12 @@ Options precede the command. All commands require `--socket` and
 `--token-file`. `--json` selects JSON; `--timeout` specifies a positive Go
 duration (default 8s, maximum 30s). The total HTTP request deadline covers
 connection, headers and body. The daemon retains its own shorter operation
-deadline. `--help` needs neither files nor a daemon.
+deadline. `--help` needs neither files nor a daemon. Optional `--address`
+accepts a canonical owned address only for wallet balance; omitting it
+queries the whole wallet. Optional `--offset` (default 0, nonnegative) and
+`--limit` (default 100, 1–1000) are accepted only for wallet addresses,
+history and pending. Explicit zero limit is invalid. Options are
+validated before reading the token or opening the socket.
 
 | Command | RPC method | Permission |
 |---|---|---|
@@ -63,11 +72,18 @@ deadline. `--help` needs neither files nor a daemon.
 | stop | stop | stop |
 | mining status | mining.status | mining |
 | wallet status | wallet.status | wallet |
+| wallet addresses | wallet.addresses | wallet |
+| wallet balance | wallet.balance | wallet |
+| wallet history | wallet.history | wallet |
+| wallet pending | wallet.pending | wallet |
 
 Mining status describes whether the service is configured, not worker
-health. Wallet status does not unlock, sign or expose its private state.
-No additional mining or wallet commands are implemented because RPC v1
-does not support them. Stop requests an orderly shutdown of the selected
+health. Wallet queries do not unlock or sign, and do not expose private
+keys, labels or raw transactions. Balance, history and pending require both
+transaction and address indexes on the daemon. Monetary amounts remain
+decimal strings. A disabled wallet or unavailable backend returns an
+error, not a zero balance. Reduce the limit if RPC returns page_too_large.
+No signing, unlocking or mining control commands are implemented. Stop requests an orderly shutdown of the selected
 instance only; the acknowledgement does not prove the process has already
 exited. If the outcome is unknown, check the daemon state before retrying.
 No request is automatically retried or redirected.

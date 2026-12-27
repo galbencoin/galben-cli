@@ -1,0 +1,138 @@
+# galben-cli
+
+Independent command-line client for Galben local RPC v1. Requires Go
+1.27.4 and the sibling `galben-rpc` module. It does not open a node, ledger
+or wallet, or connect to P2P. It has no TCP or remote wallet transport.
+
+## Build
+
+The RPC snapshot uses provisional module version `v0.0.0`. In a temporary
+workspace at the common repository root, add the client and RPC modules:
+
+```sh
+go work use ./galben-cli ./galben-rpc
+cd galben-cli
+go build -buildvcs=false -o galben-cli ./cmd/galben-cli
+```
+
+If there is no workspace, first run `go work init ./galben-cli ./galben-rpc`
+from the common root instead of `go work use`. Do not commit the temporary
+workspace or local replacements. Use the published RPC revision when
+available. The client is network-independent; the daemon determines the
+network.
+
+## Usage
+
+Start the daemon with local RPC enabled as described in the daemon README.
+Select one instance explicitly using its absolute socket path. Use a private
+regular file containing **only the corresponding 64 lowercase hexadecimal
+characters** from the server's credentials configuration, optionally followed
+by one newline (LF). Set mode 0600 and keep its directory and ancestors
+under trusted control. Do not provide the full server credentials JSON,
+put a token on the command line, or distribute all permission tokens to
+clients. Use a different token file for each permission and instance as
+appropriate. The client does not write any files or store credentials.
+
+```sh
+./galben-cli --help
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/read.token status
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/read.token --json peers
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/read.token sync
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/read.token blockchain info
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/read.token mempool info
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/mining.token mining status
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/wallet.token wallet status
+./galben-cli --socket /private/b/rpc.sock --token-file /private/b/read.token status
+./galben-cli --socket /private/a/rpc.sock --token-file /private/a/stop.token stop
+./galben-cli --socket /private/b/rpc.sock --token-file /private/b/read.token status
+```
+
+Options precede the command. All commands require `--socket` and
+`--token-file`. `--json` selects JSON; `--timeout` specifies a positive Go
+duration (default 8s, maximum 30s). The total HTTP request deadline covers
+connection, headers and body. The daemon retains its own shorter operation
+deadline. `--help` needs neither files nor a daemon.
+
+| Command | RPC method | Permission |
+|---|---|---|
+| status | status | read |
+| peers | peers | read |
+| sync | sync | read |
+| blockchain info | blockchain.info | read |
+| mempool info | mempool.info | read |
+| stop | stop | stop |
+| mining status | mining.status | mining |
+| wallet status | wallet.status | wallet |
+
+Mining status describes whether the service is configured, not worker
+health. Wallet status does not unlock, sign or expose its private state.
+No additional mining or wallet commands are implemented because RPC v1
+does not support them. Stop requests an orderly shutdown of the selected
+instance only; the acknowledgement does not prove the process has already
+exited. If the outcome is unknown, check the daemon state before retrying.
+No request is automatically retried or redirected.
+
+## Output and exit codes
+
+Success writes the result to stdout. The default human-readable output is
+a field-oriented view with nested objects and lists; strings are quoted and
+control characters escaped, and integers are not converted to floating point.
+For example, a blockchain snapshot may contain:
+
+```text
+blockchain info:
+ChainID: "..."
+Genesis: "..."
+Height: 0
+Network: "testnet"
+Tip: "..."
+```
+
+With `--json`, stdout contains exactly one formatted JSON **result** object
+(or array for peers), without the transport envelope. Field names, values
+and number precision follow RPC v1. Error messages always go to stderr,
+including when using `--json`; failed calls do not write a result. A local
+output write error can of course leave partial output.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Successful command or help |
+| 1 | Local failure (token file or output write) |
+| 2 | Invalid command or options |
+| 3 | Daemon unavailable, connection/transport failure, client timeout or cancellation |
+| 4 | RPC v1 error (such as unauthorized, forbidden, rate_limit or timeout from the daemon) |
+| 5 | Invalid, incompatible or oversized RPC response |
+
+The client checks that the socket parent is private and the socket is a
+real mode-0600 Unix socket, not a regular file or symlink. The client uses
+HTTP over that filesystem socket only. It does not honor HTTP proxy
+environment variables, follow redirects, decompress responses, or
+automatically retry requests. It limits response headers to 8 KiB and
+the response body to the RPC v1 1 MiB limit. The v1 response envelope and
+error object are checked for unexpected, duplicate or missing fields;
+essential result fields and shape are checked, and additive result fields
+are retained. Arbitrary server error messages and raw transport errors
+are not printed. The client suppresses any result that directly echoes
+the supplied token. Never trust a socket or token directory controlled
+by another user; filesystem permissions are part of the trust model.
+
+## Verification
+
+Run the supplied, unmodified Go test script using the supplied Go 1.27.4
+Linux AMD64 distribution from the module root. Unit tests cover commands,
+permissions, isolated instance selection and stop behavior with test-only
+loopback HTTP servers; the production client never uses TCP.
+
+`TestUnixRPCClient` exercises the actual RPC server over a Unix socket.
+`TestTwoDaemonInstances` starts two real testnet daemon processes with
+separate directories, sockets and credentials, queries both, stops A and
+verifies B remains available. For the latter, build a testnet daemon
+according to its README, then set `GALBEN_TEST_DAEMON_PATH` to the
+absolute executable path before running the supplied script. Both tests
+explicitly skip if the environment denies Unix socket creation.
+
+```sh
+GALBEN_TEST_DAEMON_PATH=/absolute/path/to/galbend-testnet \\
+  GOFLAGS="-buildvcs=false -p=3 -tags=testnet -run=TestUnixRPCClient|TestTwoDaemonInstances" \\
+  bash go.test.sh
+```

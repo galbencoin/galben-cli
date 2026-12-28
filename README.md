@@ -3,11 +3,13 @@
 Independent command-line client for Galben local RPC v1. Requires Go
 1.27.4 and the sibling `galben-rpc` module. It does not open a node, ledger
 or wallet, or connect to P2P. It has no TCP or remote wallet transport.
+Local RPC requires Unix sockets and POSIX permissions. Windows is unsupported.
+Help remains available on Windows.
 
 ## Build
 
-The RPC snapshot uses provisional module version `v0.0.0`. In a temporary
-workspace at the common repository root, add the client and RPC modules:
+The client requires `galben.org/rpc v1.0.0`. To use the sibling checkout
+instead, add both modules to a workspace at the common repository root:
 
 ```sh
 go work use ./galben-cli ./galben-rpc
@@ -17,14 +19,13 @@ go build -buildvcs=false -o galben-cli ./cmd/galben-cli
 
 If there is no workspace, first run `go work init ./galben-cli ./galben-rpc`
 from the common root instead of `go work use`. Do not commit the temporary
-workspace or local replacements. Use the published RPC revision when
-available. The client is network-independent; the daemon determines the
-network.
+workspace or local replacements. The daemon determines the network.
 
 ## Usage
 
 Start the daemon with local RPC enabled as described in the daemon README.
-Select one instance explicitly using its absolute socket path. Use a private
+Select one instance explicitly using its absolute socket path.
+Use a clean path without `.`, `..`, repeated separators or a trailing slash. Use a private
 regular file containing **only the corresponding 64 lowercase hexadecimal
 characters** from the server's credentials configuration, optionally followed
 by one newline (LF). Set mode 0600 and keep its directory and ancestors
@@ -59,7 +60,8 @@ deadline. `--help` needs neither files nor a daemon. Optional `--address`
 accepts a canonical owned address only for wallet balance; omitting it
 queries the whole wallet. Optional `--offset` (default 0, nonnegative) and
 `--limit` (default 100, 1–1000) are accepted only for wallet addresses,
-history and pending. Explicit zero limit is invalid. Options are
+history and pending. Explicit zero limit is invalid. Use decimal page
+numbers without leading zeros to avoid octal interpretation. Options are
 validated before reading the token or opening the socket.
 
 | Command | RPC method | Permission |
@@ -124,31 +126,43 @@ real mode-0600 Unix socket, not a regular file or symlink. The client uses
 HTTP over that filesystem socket only. It does not honor HTTP proxy
 environment variables, follow redirects, decompress responses, or
 automatically retry requests. It limits response headers to 8 KiB and
-the response body to the RPC v1 1 MiB limit. The v1 response envelope and
-error object are checked for unexpected, duplicate or missing fields;
-essential result fields and shape are checked, and additive result fields
-are retained. Arbitrary server error messages and raw transport errors
+the response body to the RPC v1 1 MiB limit. The client rejects duplicate JSON keys at any depth and checks the
+envelope and error fields. Additional result fields are retained. Wallet
+responses must match the requested address or global scope, offset and
+limit as applicable. Pages may be short or empty. The client checks the
+history scope, record and payment fields, and unsigned decimal amounts. Arbitrary server error messages and raw transport errors
 are not printed. The client suppresses any result that directly echoes
 the supplied token. Never trust a socket or token directory controlled
 by another user; filesystem permissions are part of the trust model.
 
+A header rejected by the HTTP transport gives exit code 3. A body over
+1 MiB gives exit code 5. During a request, Ctrl+C or SIGTERM cancels the
+request. Before writing output, the client restores the previous signal
+behavior so a blocked write can be interrupted. On Unix a closed output
+pipe may terminate the process with SIGPIPE.
+
 ## Verification
 
-Run the supplied, unmodified Go test script using the supplied Go 1.27.4
-Linux AMD64 distribution from the module root. Unit tests cover commands,
-permissions, isolated instance selection and stop behavior with test-only
-loopback HTTP servers; the production client never uses TCP.
-
-`TestUnixRPCClient` exercises the actual RPC server over a Unix socket.
-`TestTwoDaemonInstances` starts two real testnet daemon processes with
-separate directories, sockets and credentials, queries both, stops A and
-verifies B remains available. For the latter, build a testnet daemon
-according to its README, then set `GALBEN_TEST_DAEMON_PATH` to the
-absolute executable path before running the supplied script. Both tests
-explicitly skip if the environment denies Unix socket creation.
+With the workspace configured above, run from the module root using Go
+1.27.4. The separate `go.test.sh` script and Go distribution are not
+included in this repository. For direct verification use:
 
 ```sh
-GALBEN_TEST_DAEMON_PATH=/absolute/path/to/galbend-testnet \\
-  GOFLAGS="-buildvcs=false -p=3 -tags=testnet -run=TestUnixRPCClient|TestTwoDaemonInstances" \\
-  bash go.test.sh
+go list -f '{{.Dir}}' galben.org/rpc
+go test -buildvcs=false -count=1 -v ./...
 ```
+
+Check that the first command prints the sibling RPC directory.
+Unit tests use loopback HTTP servers. The production client uses Unix
+sockets only. `TestUnixRPCClient` and `TestUnixWalletPage` exercise the
+RPC server over Unix sockets. `TestTwoDaemonInstances` requires a testnet
+daemon built according to its README. It starts two separate instances,
+stops one and verifies that the other remains available.
+
+```sh
+GALBEN_TEST_DAEMON_PATH=/absolute/path/to/galbend-testnet go test -buildvcs=false -count=1 -v -tags=testnet -run '^(TestUnixRPCClient|TestUnixWalletPage|TestTwoDaemonInstances)$' ./internal/cli
+```
+
+Confirm that each integration test reports PASS. The Unix tests skip when
+socket creation is denied. The two-instance test also skips when the
+daemon path is unset.

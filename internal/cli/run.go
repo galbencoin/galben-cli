@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -106,6 +107,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 	})
 	if err := rpc.ValidateParams(method, params); err != nil {
 		return diagnostic(stderr, ExitUsage, "Invalid command parameters; see --help")
+	}
+	if runtime.GOOS == "windows" {
+		return diagnostic(stderr, ExitLocal, "Local RPC requires Unix sockets and POSIX file permissions; Windows is unsupported")
 	}
 	token, err := readToken(tokenFile)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -90,6 +91,9 @@ func mockInstance(t *testing.T, id, read, stop, mining, wallet string) *testInst
 }
 
 func TestTwoInstancesAndCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file permissions required")
+	}
 	dir := t.TempDir()
 	socketA, socketB := filepath.Join(dir, "a.sock"), filepath.Join(dir, "b.sock")
 	readA, stopA, miningA, walletA := testToken, strings.Repeat("b", 64), strings.Repeat("c", 64), strings.Repeat("d", 64)
@@ -134,6 +138,9 @@ func TestTwoInstancesAndCommands(t *testing.T) {
 			t.Fatal("unexpected stderr")
 		}
 		return out.String()
+	}
+	if code := run(context.Background(), []string{"--socket", socketA, "--token-file", files["readA"], "status"}, failingWriter{}, io.Discard, connect); code != ExitLocal {
+		t.Fatal("result write failure ignored", code)
 	}
 	if out := call(socketA, "readA", ExitSuccess, "status"); !strings.Contains(out, "peer-a") || !strings.Contains(out, "18446744073709551615") {
 		t.Fatal(out)
@@ -183,6 +190,12 @@ func TestUsageAndUnavailable(t *testing.T) {
 	}
 	out.Reset()
 	stderr.Reset()
+	if runtime.GOOS == "windows" {
+		if code := Run(context.Background(), []string{"--socket", socket, "--token-file", token, "status"}, &out, &stderr); code != ExitLocal || !strings.Contains(stderr.String(), "Windows is unsupported") {
+			t.Fatal(code, stderr.String())
+		}
+		return
+	}
 	if code := Run(context.Background(), []string{"--socket", socket, "--token-file", token, "status"}, &out, &stderr); code != ExitUnavailable || out.Len() != 0 || !strings.Contains(stderr.String(), "daemon unavailable") {
 		t.Fatal(code, stderr.String())
 	}
@@ -194,6 +207,9 @@ func TestUsageAndUnavailable(t *testing.T) {
 }
 
 func TestStopUncertainAndOutputErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file permissions required")
+	}
 	dir := t.TempDir()
 	token := privateToken(t, dir, "token", testToken)
 	socket := filepath.Join(dir, "rpc.sock")
@@ -215,3 +231,11 @@ func TestStopUncertainAndOutputErrors(t *testing.T) {
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestRenderControlCharacters(t *testing.T) {
+	var out bytes.Buffer
+	render(&out, "", map[string]any{"key\x1b": "value\n\x1b"})
+	if out.String() != `"key\x1b": "value\n\x1b"`+"\n" {
+		t.Fatal("unsafe output", out.String())
+	}
+}

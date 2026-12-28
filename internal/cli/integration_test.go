@@ -236,3 +236,76 @@ func TestTwoDaemonInstances(t *testing.T) {
 		}
 	}
 }
+
+func TestSocketValidation(t *testing.T) {
+	dir := unixTestDir(t)
+	path := filepath.Join(dir, "rpc.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	for _, tc := range []struct {
+		dirMode, socketMode os.FileMode
+		valid               bool
+	}{
+		{0700, 0600, true},
+		{0700, 0660, false},
+		{0755, 0600, false},
+		{0700, 0600, true},
+	} {
+		if err := os.Chmod(dir, tc.dirMode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, tc.socketMode); err != nil {
+			t.Fatal(err)
+		}
+		if (validateSocket(path) == nil) != tc.valid {
+			t.Fatalf("directory %o, socket %o", tc.dirMode, tc.socketMode)
+		}
+	}
+	file := privateToken(t, dir, "regular", testToken)
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(dir, "child")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(child, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{file, link, dir + "/./rpc.sock", alias + "/../rpc.sock"} {
+		if validateSocket(name) == nil {
+			t.Fatal("invalid socket path accepted", name)
+		}
+	}
+}
+
+func TestUnixWalletPage(t *testing.T) {
+	dir := unixTestDir(t)
+	socket := filepath.Join(dir, "rpc.sock")
+	token := privateToken(t, dir, "wallet", testToken)
+	credentials, err := rpc.NewCredentials(map[rpc.Permission]string{rpc.Read: strings.Repeat("b", 64), rpc.Wallet: testToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := rpc.Start(rpc.Config{Socket: socket, Credentials: credentials, Timeout: time.Second, RequestHandler: func(ctx context.Context, req rpc.Request) (any, error) {
+		offset, limit := req.Params.Page()
+		if req.Method != "wallet.addresses" || offset != 7 || limit != 2 {
+			return nil, rpc.ErrInvalidParams
+		}
+		return map[string]any{"Offset": offset, "Limit": limit, "Total": 3, "Addresses": []any{}}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	args := []string{"--socket", socket, "--token-file", token, "--offset", "7", "--limit", "2", "--json", "wallet", "addresses"}
+	var out, stderr bytes.Buffer
+	if code := Run(context.Background(), args, &out, &stderr); code != ExitSuccess || !strings.Contains(out.String(), `"Addresses": []`) {
+		t.Fatal(code, stderr.String(), out.String())
+	}
+}

@@ -71,7 +71,7 @@ func TestTokenFileValidation(t *testing.T) {
 
 func TestDecodeResponse(t *testing.T) {
 	ok := `{"version":1,"result":{"Network":"testnet","ChainID":"chain","Genesis":"genesis","Tip":"tip","Height":18446744073709551615}}`
-	value, err := decodeResponse([]byte(ok), 200, "blockchain.info", []byte(testToken))
+	value, err := decodeResponse([]byte(ok), 200, "blockchain.info", []byte(testToken), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,13 +86,13 @@ func TestDecodeResponse(t *testing.T) {
 		`{"version":1,"result":{"Network":"testnet","ChainID":"c","Genesis":"g","Tip":"t","Height":-1}}`,
 		`{"version":1,"result":{"Network":"testnet","ChainID":"c","Genesis":"g","Tip":"` + testToken + `","Height":0}}`,
 	} {
-		if _, err := decodeResponse([]byte(raw), 200, "blockchain.info", []byte(testToken)); !errors.Is(err, errResponse) {
+		if _, err := decodeResponse([]byte(raw), 200, "blockchain.info", []byte(testToken), nil); !errors.Is(err, errResponse) {
 			t.Fatal("invalid response accepted")
 		}
 	}
 	for code, known := range remoteErrors {
 		raw, _ := json.Marshal(rpc.Response{Version: rpc.Version, Error: &rpc.Error{Code: code, Message: testToken}})
-		_, err := decodeResponse(raw, known.status, "status", []byte(testToken))
+		_, err := decodeResponse(raw, known.status, "status", []byte(testToken), nil)
 		var remote remoteError
 		if !errors.As(err, &remote) || remote.code != code || strings.Contains(err.Error(), testToken) {
 			t.Fatal("invalid error mapping")
@@ -103,15 +103,15 @@ func TestDecodeResponse(t *testing.T) {
 		`{"version":1,"error":{"code":"forbidden","message":"denied","extra":true}}`,
 		`{"version":1,"error":{"code":"forbidden","message":null}}`,
 	} {
-		if _, err := decodeResponse([]byte(raw), 403, "stop", []byte(testToken)); !errors.Is(err, errResponse) {
+		if _, err := decodeResponse([]byte(raw), 403, "stop", []byte(testToken), nil); !errors.Is(err, errResponse) {
 			t.Fatal("invalid error accepted")
 		}
 	}
 
-	if _, err := decodeResponse([]byte(`{"version":1,"result":{"Stopping":false}}`), 200, "stop", []byte(testToken)); !errors.Is(err, errResponse) {
+	if _, err := decodeResponse([]byte(`{"version":1,"result":{"Stopping":false}}`), 200, "stop", []byte(testToken), nil); !errors.Is(err, errResponse) {
 		t.Fatal("false stop acknowledgement accepted")
 	}
-	if _, err := decodeResponse([]byte(`{"version":1,"error":{"code":"forbidden","message":"denied"}}`), 200, "stop", []byte(testToken)); !errors.Is(err, errResponse) {
+	if _, err := decodeResponse([]byte(`{"version":1,"error":{"code":"forbidden","message":"denied"}}`), 200, "stop", []byte(testToken), nil); !errors.Is(err, errResponse) {
 		t.Fatal("incorrect status accepted")
 	}
 }
@@ -123,15 +123,20 @@ func testDial(server *httptest.Server) dialFunc {
 }
 
 func TestRequestLimitsAndRedirect(t *testing.T) {
+	sized := func(size int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			body := `{"version":1,"result":{"Network":"testnet","PeerID":"local","Height":0,"Peers":[]}}`
+			w.Write([]byte(body + strings.Repeat(" ", size-len(body))))
+		}
+	}
 	tests := []struct {
 		name    string
 		handler http.HandlerFunc
 		want    error
 	}{
-		{"oversized", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(strings.Repeat(" ", rpc.MaxResponseBytes+1)))
-		}, errResponse},
+		{"maximum", sized(rpc.MaxResponseBytes), nil},
+		{"oversized", sized(rpc.MaxResponseBytes + 1), errResponse},
 		{"content type", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("not JSON")) }, errResponse},
 		{"timeout", func(w http.ResponseWriter, r *http.Request) {
 			select {

@@ -54,7 +54,7 @@ var remoteErrors = map[string]struct {
 type dialFunc func(context.Context, string, string) (net.Conn, error)
 
 func validateSocket(path string) error {
-	if runtime.GOOS == "windows" || !filepath.IsAbs(path) {
+	if runtime.GOOS == "windows" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return errSocket
 	}
 	parent, err := os.Lstat(filepath.Dir(path))
@@ -162,11 +162,11 @@ func requestWithParams(ctx context.Context, dial dialFunc, token []byte, method 
 	if len(raw) > rpc.MaxResponseBytes {
 		return nil, errResponse
 	}
-	return decodeResponse(raw, res.StatusCode, method, token)
+	return decodeResponse(raw, res.StatusCode, method, token, params)
 }
 
 // Decode the v1 envelope strictly; keep numeric result values exact.
-func decodeResponse(raw []byte, status int, method string, token []byte) (any, error) {
+func decodeResponse(raw []byte, status int, method string, token []byte, params *rpc.Params) (any, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	start, err := d.Token()
 	if err != nil || start != json.Delim('{') {
@@ -215,8 +215,8 @@ func decodeResponse(raw []byte, status int, method string, token []byte) (any, e
 	}
 	d = json.NewDecoder(bytes.NewReader(result))
 	d.UseNumber()
-	var value any
-	if err := d.Decode(&value); err != nil || !validResult(method, value) || containsToken(value, string(token)) {
+	value, err := decodeResult(d)
+	if err != nil || !validResult(method, value, params) || containsToken(value, string(token)) {
 		return nil, errResponse
 	}
 	return value, nil
@@ -257,7 +257,54 @@ func decodeError(raw []byte) (rpc.Error, error) {
 
 // Result types are determined by the public v1 contract. Additive result
 // fields are preserved, including exact JSON integers.
-func validResult(method string, value any) bool {
+// The envelope decoder has already isolated one complete JSON value.
+// Read names before insertion so duplicate keys cannot overwrite a result.
+func decodeResult(d *json.Decoder) (any, error) {
+	token, err := d.Token()
+	if err != nil {
+		return nil, errResponse
+	}
+	switch token {
+	case json.Delim('{'):
+		obj := make(map[string]any)
+		for d.More() {
+			key, err := d.Token()
+			name, ok := key.(string)
+			if err != nil || !ok {
+				return nil, errResponse
+			}
+			if _, exists := obj[name]; exists {
+				return nil, errResponse
+			}
+			value, err := decodeResult(d)
+			if err != nil {
+				return nil, err
+			}
+			obj[name] = value
+		}
+		if end, err := d.Token(); err != nil || end != json.Delim('}') {
+			return nil, errResponse
+		}
+		return obj, nil
+	case json.Delim('['):
+		items := make([]any, 0)
+		for d.More() {
+			value, err := decodeResult(d)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, value)
+		}
+		if end, err := d.Token(); err != nil || end != json.Delim(']') {
+			return nil, errResponse
+		}
+		return items, nil
+	default:
+		return token, nil
+	}
+}
+
+func validResult(method string, value any, params *rpc.Params) bool {
 	if method == "peers" {
 		peers, ok := value.([]any)
 		if !ok {
@@ -290,7 +337,7 @@ func validResult(method string, value any) bool {
 		return ok && stopping
 	case "wallet.addresses":
 		rows, ok := obj["Addresses"].([]any)
-		if !ok || !isUint(obj["Offset"]) || !isUint(obj["Limit"]) || !isUint(obj["Total"]) {
+		if !ok || !validPage(obj, len(rows), params) || !isUint(obj["Total"]) {
 			return false
 		}
 		for _, row := range rows {
@@ -305,23 +352,100 @@ func validResult(method string, value any) bool {
 		return true
 	case "wallet.balance":
 		balance, ok := obj["Balance"].(map[string]any)
-		if !ok || !walletTipResult(obj) || !isString(obj["Address"]) {
+		address := ""
+		if params != nil && params.Address != nil {
+			address = *params.Address
+		}
+		if !ok || !walletTipResult(obj) || obj["Address"] != address {
 			return false
 		}
 		for _, name := range []string{"Total", "Available", "Locked", "Immature", "PendingIncoming", "PendingOutgoing", "Spendable"} {
-			if !isString(balance[name]) {
+			if !isDecimal(balance[name]) {
 				return false
 			}
 		}
 		return true
 	case "wallet.history", "wallet.pending":
-		_, ok := obj["Records"].([]any)
-		return ok && walletTipResult(obj) && isString(obj["Scope"]) && isUint(obj["Offset"]) && isUint(obj["Limit"])
+		rows, ok := obj["Records"].([]any)
+		if !ok || !walletTipResult(obj) || obj["Scope"] != "retained-and-cached" || !validPage(obj, len(rows), params) {
+			return false
+		}
+		for _, row := range rows {
+			if !validRecord(row) {
+				return false
+			}
+		}
+		return true
 	case "mining.status", "wallet.status":
 		enabled, ok := obj["Enabled"].(bool)
 		return ok && (method != "wallet.status" || !enabled || isString(obj["Mode"]))
 	}
 	return false
+}
+
+func validPage(obj map[string]any, count int, params *rpc.Params) bool {
+	offset, limit := params.Page()
+	return obj["Offset"] == json.Number(strconv.Itoa(offset)) && obj["Limit"] == json.Number(strconv.Itoa(limit)) && count <= limit
+}
+
+func validRecord(row any) bool {
+	record, ok := row.(map[string]any)
+	if !ok || !isDecimal(record["Fee"]) || !isDecimal(record["Debit"]) {
+		return false
+	}
+	for _, name := range []string{"ID", "Group", "Status", "Source", "Block"} {
+		if !isString(record[name]) {
+			return false
+		}
+	}
+	if record["ID"] == "" || record["Status"] == "" {
+		return false
+	}
+	for _, name := range []string{"Timestamp", "Until", "Height", "Confirmations"} {
+		if !isUint(record[name]) {
+			return false
+		}
+	}
+	kind, ok := record["Type"].(json.Number)
+	if !ok {
+		return false
+	}
+	if _, err := strconv.ParseUint(string(kind), 10, 8); err != nil {
+		return false
+	}
+	for _, name := range []string{"Local", "Internal"} {
+		if _, ok := record[name].(bool); !ok {
+			return false
+		}
+	}
+	payments, ok := record["Payments"].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range payments {
+		payment, ok := item.(map[string]any)
+		if !ok || !isString(payment["Address"]) || payment["Address"] == "" || !isDecimal(payment["Amount"]) {
+			return false
+		}
+	}
+	return true
+}
+
+// Keep the original decimal text, including all fractional digits.
+func isDecimal(value any) bool {
+	s, ok := value.(string)
+	if !ok || s == "" {
+		return false
+	}
+	point := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '.' && !point && i > 0 && i < len(s)-1 {
+			point = true
+		} else if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func walletTipResult(obj map[string]any) bool {

@@ -1,15 +1,29 @@
 # galben-cli
 
-Independent command-line client for Galben local RPC v1. Requires Go
-1.27.4 and the sibling `galben-rpc` module. It does not open a node, ledger
-or wallet, or connect to P2P. It has no TCP or remote wallet transport.
+Independent command-line client for Galben local RPC v1. The module is
+`galben.org/cli`. It does not open a node, ledger or wallet, or connect to
+P2P. It has no TCP or remote wallet transport.
 Local RPC requires Unix sockets and POSIX permissions. Windows is unsupported.
 Help remains available on Windows.
 
+## Requirements
+
+- Go 1.27.4 or later, as specified in `go.mod`.
+- `galben.org/rpc v1.0.0`, from the module cache or a configured proxy.
+
 ## Build
 
-The client requires `galben.org/rpc v1.0.0`. To use the sibling checkout
-instead, add both modules to a workspace at the common repository root:
+Run from this repository directory:
+
+```sh
+go build -o galben-cli ./cmd/galben-cli
+```
+
+When building from an archive without valid VCS metadata, use
+`-buildvcs=false`.
+
+To use the sibling `galben-rpc` checkout instead of the pinned version, add
+both modules to a workspace at the common repository root:
 
 ```sh
 go work use ./galben-cli ./galben-rpc
@@ -24,15 +38,15 @@ workspace or local replacements. The daemon determines the network.
 ## Usage
 
 Start the daemon with local RPC enabled as described in the daemon README.
-Select one instance explicitly using its absolute socket path.
-Use a clean path without `.`, `..`, repeated separators or a trailing slash. Use a private
+Select one instance explicitly using its absolute socket path. Use a clean
+path without `.`, `..`, repeated separators or a trailing slash. Use a private
 regular file containing **only the corresponding 64 lowercase hexadecimal
 characters** from the server's credentials configuration, optionally followed
-by one newline (LF). Set mode 0600 and keep its directory and ancestors
-under trusted control. Do not provide the full server credentials JSON,
-put a token on the command line, or distribute all permission tokens to
-clients. Use a different token file for each permission and instance as
-appropriate. The client does not write any files or store credentials.
+by one newline (LF). Set mode 0600 and keep its directory and ancestors under
+trusted control. Do not provide the full server credentials JSON, put a token
+on the command line, or distribute all permission tokens to clients. Use a
+different token file for each permission and instance as appropriate. The
+client does not write any files or store credentials.
 
 ```sh
 ./galben-cli --help
@@ -54,14 +68,15 @@ appropriate. The client does not write any files or store credentials.
 
 Options precede the command. All commands require `--socket` and
 `--token-file`. `--json` selects JSON; `--timeout` specifies a positive Go
-duration (default 8s, maximum 30s). The total HTTP request deadline covers
-connection, headers and body. The daemon retains its own shorter operation
-deadline. `--help` needs neither files nor a daemon. Optional `--address`
-accepts a canonical owned address only for wallet balance; omitting it
-queries the whole wallet. Optional `--offset` (default 0, nonnegative) and
-`--limit` (default 100, 1–1000) are accepted only for wallet addresses,
-history and pending. Explicit zero limit is invalid. Use decimal page
-numbers without leading zeros to avoid octal interpretation. Options are
+duration (default 8s, maximum 30s). For chain-dependent wallet queries on a
+long history, use a longer value such as `--timeout 20s`. The total HTTP
+request deadline covers connection, headers and body. The daemon retains its
+own shorter operation deadline. `--help` needs neither files nor a daemon.
+Optional `--address` accepts a canonical owned address only for wallet
+balance; omitting it queries the whole wallet. Optional `--offset` (default 0,
+nonnegative) and `--limit` (default 100, 1–1000) are accepted only for wallet
+addresses, history and pending. Explicit zero limit is invalid. Use decimal
+page numbers without leading zeros to avoid octal interpretation. Options are
 validated before reading the token or opening the socket.
 
 | Command | RPC method | Permission |
@@ -79,16 +94,16 @@ validated before reading the token or opening the socket.
 | wallet history | wallet.history | wallet |
 | wallet pending | wallet.pending | wallet |
 
-Mining status describes whether the service is configured, not worker
-health. Wallet queries do not unlock or sign, and do not expose private
-keys, labels or raw transactions. Balance, history and pending require both
-transaction and address indexes on the daemon. Monetary amounts remain
-decimal strings. A disabled wallet or unavailable backend returns an
-error, not a zero balance. Reduce the limit if RPC returns page_too_large.
-No signing, unlocking or mining control commands are implemented. Stop requests an orderly shutdown of the selected
-instance only; the acknowledgement does not prove the process has already
-exited. If the outcome is unknown, check the daemon state before retrying.
-No request is automatically retried or redirected.
+Mining status describes whether the service is configured, not worker health.
+Wallet queries do not unlock or sign, and do not expose private keys, labels
+or raw transactions. Balance, history and pending require both transaction and
+address indexes on the daemon. Monetary amounts remain decimal strings. A
+disabled wallet or unavailable backend returns an error, not a zero balance.
+Reduce the limit if RPC returns page_too_large. No signing, unlocking or
+mining control commands are implemented. Stop requests an orderly shutdown of
+the selected instance only; the acknowledgement does not prove the process has
+already exited. If the outcome is unknown, check the daemon state before
+retrying. No request is automatically retried or redirected.
 
 ## Output and exit codes
 
@@ -121,19 +136,21 @@ output write error can of course leave partial output.
 | 4 | RPC v1 error (such as unauthorized, forbidden, rate_limit or timeout from the daemon) |
 | 5 | Invalid, incompatible or oversized RPC response |
 
-The client checks that the socket parent is private and the socket is a
-real mode-0600 Unix socket, not a regular file or symlink. The client uses
-HTTP over that filesystem socket only. It does not honor HTTP proxy
-environment variables, follow redirects, decompress responses, or
-automatically retry requests. It limits response headers to 8 KiB and
-the response body to the RPC v1 1 MiB limit. The client rejects duplicate JSON keys at any depth and checks the
-envelope and error fields. Additional result fields are retained. Wallet
-responses must match the requested address or global scope, offset and
-limit as applicable. Pages may be short or empty. The client checks the
-history scope, record and payment fields, and unsigned decimal amounts. Arbitrary server error messages and raw transport errors
-are not printed. The client suppresses any result that directly echoes
-the supplied token. Never trust a socket or token directory controlled
-by another user; filesystem permissions are part of the trust model.
+The client checks that the socket parent is private and the socket is a real
+mode-0600 Unix socket, not a regular file or symlink. A socket that fails
+these checks gives exit code 3. The client uses HTTP over that filesystem
+socket only. It does not honor HTTP proxy environment variables, follow
+redirects, decompress responses, or automatically retry requests. It limits
+response headers to 8 KiB and the response body to the RPC v1 1 MiB limit. The
+client rejects duplicate JSON keys at any depth and checks the envelope and
+error fields. Additional result fields are retained. Wallet responses must
+match the requested address or global scope, offset and limit as applicable.
+Pages may be short or empty. The client checks the history scope, record and
+payment fields, and unsigned decimal amounts. Arbitrary server error messages
+and raw transport errors are not printed. The client suppresses any result
+that directly echoes the supplied token. Never trust a socket or token
+directory controlled by another user; filesystem permissions are part of the
+trust model.
 
 A header rejected by the HTTP transport gives exit code 3. A body over
 1 MiB gives exit code 5. During a request, Ctrl+C or SIGTERM cancels the
@@ -141,18 +158,21 @@ request. Before writing output, the client restores the previous signal
 behavior so a blocked write can be interrupted. On Unix a closed output
 pipe may terminate the process with SIGPIPE.
 
-## Verification
+## Testing
 
-With the workspace configured above, run from the module root using Go
-1.27.4. The separate `go.test.sh` script and Go distribution are not
-included in this repository. For direct verification use:
+Run from this repository directory:
+
+```sh
+go test -count=1 ./...
+```
+
+With the workspace configured above, check that this command prints the
+sibling RPC directory:
 
 ```sh
 go list -f '{{.Dir}}' galben.org/rpc
-go test -buildvcs=false -count=1 -v ./...
 ```
 
-Check that the first command prints the sibling RPC directory.
 Unit tests use loopback HTTP servers. The production client uses Unix
 sockets only. `TestUnixRPCClient` and `TestUnixWalletPage` exercise the
 RPC server over Unix sockets. `TestTwoDaemonInstances` requires a testnet
@@ -160,9 +180,13 @@ daemon built according to its README. It starts two separate instances,
 stops one and verifies that the other remains available.
 
 ```sh
-GALBEN_TEST_DAEMON_PATH=/absolute/path/to/galbend-testnet go test -buildvcs=false -count=1 -v -tags=testnet -run '^(TestUnixRPCClient|TestUnixWalletPage|TestTwoDaemonInstances)$' ./internal/cli
+GALBEN_TEST_DAEMON_PATH=/absolute/path/to/galbend-testnet go test -count=1 -v -run '^(TestUnixRPCClient|TestUnixWalletPage|TestTwoDaemonInstances)$' ./internal/cli
 ```
 
 Confirm that each integration test reports PASS. The Unix tests skip when
 socket creation is denied. The two-instance test also skips when the
 daemon path is unset.
+
+## License
+
+Released into the public domain under the Unlicense. See [LICENSE](LICENSE) for details.

@@ -1,3 +1,5 @@
+// Options and result checks of the wallet commands.
+
 package cli
 
 import (

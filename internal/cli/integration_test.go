@@ -1,5 +1,7 @@
 //go:build unix
 
+// The client against a real RPC server and, optionally, two daemons.
+
 package cli
 
 import (

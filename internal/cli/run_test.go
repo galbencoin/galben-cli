@@ -1,3 +1,5 @@
+// Commands, exit codes and text output.
+
 package cli
 
 import (

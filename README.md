@@ -9,7 +9,7 @@ Help remains available on Windows.
 ## Requirements
 
 - Go 1.27.4 or later, as specified in `go.mod`.
-- `galben.org/rpc v1.0.0`, from the module cache or a configured proxy.
+- `galben.org/rpc`, at the version pinned in `go.mod`, from the module cache or a configured proxy.
 
 ## Build
 
@@ -104,6 +104,41 @@ mining control commands are implemented. Stop requests an orderly shutdown of
 the selected instance only; the acknowledgement does not prove the process has
 already exited. If the outcome is unknown, check the daemon state before
 retrying. No request is automatically retried or redirected.
+
+## Flow
+
+```text
+arguments -> command and parameter checks -> token file -> socket checks
+  -> one HTTP request over the Unix socket -> strict response checks -> stdout
+```
+
+Nothing is sent if any check on the left fails. The client never retries.
+
+## Ports and adapters
+
+| Port | Direction | Adapter |
+| --- | --- | --- |
+| `connect func(string) (dialFunc, error)` | Outbound | `unixDial`, over a private Unix socket. Tests use loopback servers. |
+| RPC v1 contract | Outbound | Served by `galben-rpc` inside `galbend` |
+| Arguments, stdout, stderr and exit code | Inbound | Terminal or scripts |
+
+`galben.org/rpc` supplies the request types and the parameter checks, so both sides apply the same rules. The client opens no network port.
+
+## Script example
+
+Wait until the node is synchronized. The exit code distinguishes a daemon that is not running from a rejected request:
+
+```sh
+#!/bin/sh
+set -u
+cli() { ./galben-cli --socket /private/a/rpc.sock --token-file /private/a/read.token --json "$@"; }
+while :; do
+    result=$(cli sync) || { code=$?; echo "galben-cli failed with code $code" >&2; exit "$code"; }
+    printf '%s\n' "$result"
+    case $result in *'"State": "Synced"'*) exit 0 ;; esac
+    sleep 5
+done
+```
 
 ## Output and exit codes
 

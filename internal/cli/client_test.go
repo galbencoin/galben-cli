@@ -1,3 +1,5 @@
+// Token files, strict decoding of responses and transport limits.
+
 package cli
 
 import (

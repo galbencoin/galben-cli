@@ -18,6 +18,7 @@ import (
 	"galben.org/rpc"
 )
 
+// Local errors. They never include details of the server or the token.
 var (
 	errSocket    = errors.New("daemon unavailable: RPC socket is missing, inaccessible or not private")
 	errToken     = errors.New("invalid RPC token file: expected a private regular file containing one lowercase hexadecimal token")
@@ -26,11 +27,13 @@ var (
 	errResponse  = errors.New("invalid RPC response")
 )
 
+// remoteError is a valid error sent by the server.
 type remoteError struct {
 	code    string
 	message string
 }
 
+// Error returns the code and the local message.
 func (e remoteError) Error() string { return e.code + ": " + e.message }
 
 // Only fixed local diagnostics are emitted, never an arbitrary server message.
@@ -51,8 +54,11 @@ var remoteErrors = map[string]struct {
 	"wallet_backend_unavailable": {503, "wallet backend unavailable or tip changed; retry"},
 }
 
+// dialFunc opens the connection of the HTTP transport.
 type dialFunc func(context.Context, string, string) (net.Conn, error)
 
+// validateSocket requires a socket that only its owner can use, in a private
+// directory.
 func validateSocket(path string) error {
 	if runtime.GOOS == "windows" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return errSocket
@@ -68,6 +74,8 @@ func validateSocket(path string) error {
 	return nil
 }
 
+// unixDial returns a function that connects to the socket. It checks the path
+// again just before each connection.
 func unixDial(path string) (dialFunc, error) {
 	if err := validateSocket(path); err != nil {
 		return nil, err
@@ -80,11 +88,14 @@ func unixDial(path string) (dialFunc, error) {
 	}, nil
 }
 
+// readToken reads a token file. The checks before and after opening it detect
+// a file that has been replaced.
 func readToken(path string) ([]byte, error) {
 	if runtime.GOOS == "windows" {
 		return nil, errToken
 	}
 	info, err := os.Lstat(path)
+	// 64 characters and an optional line feed.
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() < 64 || info.Size() > 65 {
 		return nil, errToken
 	}
@@ -118,10 +129,13 @@ func readToken(path string) ([]byte, error) {
 	return raw, nil
 }
 
+// request sends a method without parameters.
 func request(ctx context.Context, dial dialFunc, token []byte, method string, timeout time.Duration) (any, error) {
 	return requestWithParams(ctx, dial, token, method, timeout, nil)
 }
 
+// requestWithParams sends one request and decodes its response. It never
+// retries.
 func requestWithParams(ctx context.Context, dial dialFunc, token []byte, method string, timeout time.Duration, params *rpc.Params) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -129,6 +143,8 @@ func requestWithParams(ctx context.Context, dial dialFunc, token []byte, method 
 	if err != nil {
 		return nil, errResponse
 	}
+	// The host name is not used, because the transport connects to the
+	// socket.
 	req, err := http.NewRequestWithContext(ctx, "POST", "http://local"+rpc.Path, bytes.NewReader(body))
 	if err != nil {
 		return nil, errResponse
@@ -152,6 +168,7 @@ func requestWithParams(ctx context.Context, dial dialFunc, token []byte, method 
 	if res.Header.Get("Content-Type") != "application/json" {
 		return nil, errResponse
 	}
+	// The extra byte detects a response over the limit.
 	raw, err := io.ReadAll(io.LimitReader(res.Body, rpc.MaxResponseBytes+1))
 	if err != nil {
 		if ctx.Err() != nil {
@@ -196,6 +213,7 @@ func decodeResponse(raw []byte, status int, method string, token []byte, params 
 			return nil, errResponse
 		}
 	}
+	// Exactly one of the two fields must be present.
 	if end, err := d.Token(); err != nil || end != json.Delim('}') || d.Decode(new(any)) != io.EOF ||
 		version != rpc.Version || seen["result"] == seen["error"] {
 		return nil, errResponse
@@ -205,6 +223,7 @@ func decodeResponse(raw []byte, status int, method string, token []byte, params 
 		if err != nil {
 			return nil, errResponse
 		}
+		// The HTTP status must match the error code.
 		if known, ok := remoteErrors[remote.Code]; ok && known.status == status {
 			return nil, remoteError{remote.Code, known.message}
 		}
@@ -222,6 +241,7 @@ func decodeResponse(raw []byte, status int, method string, token []byte, params 
 	return value, nil
 }
 
+// decodeError parses the error object and rejects unknown fields.
 func decodeError(raw []byte) (rpc.Error, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	start, err := d.Token()
@@ -304,6 +324,8 @@ func decodeResult(d *json.Decoder) (any, error) {
 	}
 }
 
+// validResult checks that a result has the fields promised for its method and
+// corresponds to the request.
 func validResult(method string, value any, params *rpc.Params) bool {
 	if method == "peers" {
 		peers, ok := value.([]any)
@@ -383,11 +405,13 @@ func validResult(method string, value any, params *rpc.Params) bool {
 	return false
 }
 
+// validPage checks that the response covers the requested page.
 func validPage(obj map[string]any, count int, params *rpc.Params) bool {
 	offset, limit := params.Page()
 	return obj["Offset"] == json.Number(strconv.Itoa(offset)) && obj["Limit"] == json.Number(strconv.Itoa(limit)) && count <= limit
 }
 
+// validRecord checks one movement of the history.
 func validRecord(row any) bool {
 	record, ok := row.(map[string]any)
 	if !ok || !isDecimal(record["Fee"]) || !isDecimal(record["Debit"]) {
@@ -432,6 +456,8 @@ func validRecord(row any) bool {
 }
 
 // Keep the original decimal text, including all fractional digits.
+// isDecimal reports whether a value is an unsigned decimal amount in text
+// form.
 func isDecimal(value any) bool {
 	s, ok := value.(string)
 	if !ok || s == "" {
@@ -448,12 +474,15 @@ func isDecimal(value any) bool {
 	return true
 }
 
+// walletTipResult checks the fields that identify the chain of a result.
 func walletTipResult(obj map[string]any) bool {
 	return isString(obj["ChainID"]) && isString(obj["Genesis"]) && isString(obj["Tip"]) && isUint(obj["Height"])
 }
 
+// isString reports whether a value is a JSON string.
 func isString(v any) bool { _, ok := v.(string); return ok }
 
+// isUint reports whether a value is an unsigned 64-bit integer.
 func isUint(v any) bool {
 	n, ok := v.(json.Number)
 	if !ok {
@@ -464,6 +493,8 @@ func isUint(v any) bool {
 	return err == nil
 }
 
+// containsToken looks for the token in every key and value of a result, so
+// that it is never printed.
 func containsToken(v any, token string) bool {
 	if token == "" {
 		return false

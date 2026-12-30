@@ -19,6 +19,7 @@ import (
 	"galben.org/rpc"
 )
 
+// Exit codes. Scripts depend on them, so they must not change.
 const (
 	ExitSuccess     = 0
 	ExitLocal       = 1
@@ -28,6 +29,7 @@ const (
 	ExitProtocol    = 5
 )
 
+// usage is the help text.
 const usage = `Usage: galben-cli [options] command
 
 Options (before command):
@@ -55,15 +57,18 @@ Commands:
   wallet pending     Observed pending movements (wallet permission)
 `
 
+// Run executes one command and returns the exit code of the process.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return run(ctx, args, stdout, stderr, unixDial)
 }
 
+// run is Run with a replaceable connection, for tests.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect func(string) (dialFunc, error)) int {
 	var socket, tokenFile, address string
 	var offset, limit int
 	var jsonOutput, help bool
 	var timeout time.Duration
+	// The flag package would print its own messages, so discard them.
 	flags := flag.NewFlagSet("galben-cli", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&socket, "socket", "", "")
@@ -89,6 +94,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 		return diagnostic(stderr, ExitUsage, "Invalid command or options; see --help")
 	}
 	var params *rpc.Params
+	// Send only the parameters that the user wrote.
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "address", "offset", "limit":
@@ -105,6 +111,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 			}
 		}
 	})
+	// Validate everything before reading the token or opening the socket.
 	if err := rpc.ValidateParams(method, params); err != nil {
 		return diagnostic(stderr, ExitUsage, "Invalid command parameters; see --help")
 	}
@@ -134,11 +141,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 		case errors.Is(err, errResponse):
 			code, message = ExitProtocol, errResponse.Error()
 		}
+		// The daemon may have received the request before the failure.
 		if method == "stop" {
 			message += "; stop outcome unknown; check daemon state before retrying"
 		}
 		return diagnostic(stderr, code, message)
 	}
+	// Prepare the complete output before writing any of it.
 	var output []byte
 	if jsonOutput {
 		output, err = json.MarshalIndent(result, "", "  ")
@@ -158,6 +167,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 	return ExitSuccess
 }
 
+// command converts the words of a command to an RPC method name. It returns
+// an empty text if the command does not exist.
 func command(args []string) string {
 	switch strings.Join(args, " ") {
 	case "status", "peers", "sync", "stop":
@@ -172,6 +183,7 @@ func command(args []string) string {
 	return ""
 }
 
+// diagnostic prints an error message and returns the exit code.
 func diagnostic(w io.Writer, code int, message string) int {
 	fmt.Fprintln(w, message)
 	return code
@@ -209,6 +221,8 @@ func render(w *bytes.Buffer, indent string, v any) {
 	}
 }
 
+// renderField prints a value next to its name, or on the following lines if
+// it is an object or a list.
 func renderField(w *bytes.Buffer, indent string, v any) {
 	switch v.(type) {
 	case map[string]any, []any:
@@ -219,6 +233,7 @@ func renderField(w *bytes.Buffer, indent string, v any) {
 	}
 }
 
+// scalar formats a simple value. Strings are always quoted.
 func scalar(v any) string {
 	if v == nil {
 		return "null"
@@ -229,6 +244,7 @@ func scalar(v any) string {
 	return fmt.Sprint(v)
 }
 
+// safeLabel reports whether a name can be printed without quotes.
 func safeLabel(s string) bool {
 	if s == "" {
 		return false

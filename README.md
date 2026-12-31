@@ -68,10 +68,9 @@ client does not write any files or store credentials.
 
 Options precede the command. All commands require `--socket` and
 `--token-file`. `--json` selects JSON; `--timeout` specifies a positive Go
-duration (default 8s, maximum 30s). For chain-dependent wallet queries on a
-long history, use a longer value such as `--timeout 20s`. The total HTTP
-request deadline covers connection, headers and body. The daemon retains its
-own shorter operation deadline. `--help` needs neither files nor a daemon.
+duration (default 8s, maximum 30s). The total HTTP
+request deadline covers connection, headers and body. The daemon has its
+own operation deadline. `--help` needs neither files nor a daemon.
 Optional `--address` accepts a canonical owned address only for wallet
 balance; omitting it queries the whole wallet. Optional `--offset` (default 0,
 nonnegative) and `--limit` (default 100, 1–1000) are accepted only for wallet
@@ -95,12 +94,13 @@ validated before reading the token or opening the socket.
 | wallet pending | wallet.pending | wallet |
 
 Mining status describes whether the service is configured, not worker health.
-Wallet queries do not unlock or sign, and do not expose private keys, labels
-or raw transactions. Balance, history and pending require both transaction and
-address indexes on the daemon. Monetary amounts remain decimal strings. A
+Wallet queries do not unlock or sign, and do not expose private keys
+or raw transactions. The addresses include their labels. History and pending
+require both transaction and address indexes on the daemon. Monetary amounts remain decimal strings. A
 disabled wallet or unavailable backend returns an error, not a zero balance.
 Reduce the limit if RPC returns page_too_large. No signing, unlocking or
-mining control commands are implemented. Stop requests an orderly shutdown of
+mining control commands are implemented, although the RPC has methods for the
+first two. Stop requests an orderly shutdown of
 the selected instance only; the acknowledgement does not prove the process has
 already exited. If the outcome is unknown, check the daemon state before
 retrying. No request is automatically retried or redirected.

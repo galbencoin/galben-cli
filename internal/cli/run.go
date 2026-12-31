@@ -11,6 +11,7 @@ import (
 	"io"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -167,12 +168,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 	return ExitSuccess
 }
 
+// methods lists the RPC methods of the commands in the help text.
+var methods = []string{
+	rpc.MethodStatus, rpc.MethodPeers, rpc.MethodSync, rpc.MethodBlockchainInfo, rpc.MethodMempoolInfo, rpc.MethodStop, rpc.MethodMiningStatus,
+	rpc.MethodWalletStatus, rpc.MethodWalletAddresses, rpc.MethodWalletBalance, rpc.MethodWalletHistory, rpc.MethodWalletPending,
+}
+
 // command converts the words of a command to an RPC method name. It returns
 // an empty text if the command does not exist.
 func command(args []string) string {
 	method := strings.Join(args, ".")
-	// A name with a dot must come from two words.
-	if rpc.RequiredPermission(method) == "" || len(args) != 1+strings.Count(method, ".") {
+	// The library also describes methods that this client cannot check yet. A
+	// name with a dot must come from two words.
+	if !slices.Contains(methods, method) || len(args) != 1+strings.Count(method, ".") {
 		return ""
 	}
 	return method

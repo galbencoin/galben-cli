@@ -158,7 +158,7 @@ func TestRequestLimitsAndRedirect(t *testing.T) {
 			if tc.name == "timeout" {
 				timeout = 80 * time.Millisecond
 			}
-			_, err := request(context.Background(), testDial(server), []byte(testToken), "status", timeout)
+			_, err := requestWithParams(context.Background(), testDial(server), []byte(testToken), "status", timeout, nil)
 			if !errors.Is(err, tc.want) {
 				t.Fatal(err)
 			}

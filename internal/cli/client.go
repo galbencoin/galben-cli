@@ -129,11 +129,6 @@ func readToken(path string) ([]byte, error) {
 	return raw, nil
 }
 
-// request sends a method without parameters.
-func request(ctx context.Context, dial dialFunc, token []byte, method string, timeout time.Duration) (any, error) {
-	return requestWithParams(ctx, dial, token, method, timeout, nil)
-}
-
 // requestWithParams sends one request and decodes its response. It never
 // retries.
 func requestWithParams(ctx context.Context, dial dialFunc, token []byte, method string, timeout time.Duration, params *rpc.Params) (any, error) {

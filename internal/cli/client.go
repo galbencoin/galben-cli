@@ -27,32 +27,15 @@ var (
 	errResponse  = errors.New("invalid RPC response")
 )
 
-// remoteError is a valid error sent by the server.
+// remoteError is a valid error sent by the server. The message is the fixed one
+// of its code, never the text that the server sent.
 type remoteError struct {
 	code    string
 	message string
 }
 
-// Error returns the code and the local message.
+// Error returns the code and the message.
 func (e remoteError) Error() string { return e.code + ": " + e.message }
-
-// Only fixed local diagnostics are emitted, never an arbitrary server message.
-var remoteErrors = map[string]struct {
-	status  int
-	message string
-}{
-	"invalid_request":            {400, "invalid RPC request"},
-	"unauthorized":               {401, "RPC authentication required"},
-	"forbidden":                  {403, "RPC permission denied"},
-	"method_not_found":           {404, "unknown RPC method"},
-	"rate_limit":                 {429, "RPC request limit reached"},
-	"unavailable":                {503, "RPC operation unavailable"},
-	"timeout":                    {504, "RPC request timed out"},
-	"response_limit":             {500, "RPC response unavailable"},
-	"page_too_large":             {413, "RPC page too large; request fewer records"},
-	"wallet_indexes_required":    {503, "wallet synchronization requires transaction and address indexes"},
-	"wallet_backend_unavailable": {503, "wallet backend unavailable or tip changed; retry"},
-}
 
 // dialFunc opens the connection of the HTTP transport.
 type dialFunc func(context.Context, string, string) (net.Conn, error)
@@ -180,47 +163,31 @@ func requestWithParams(ctx context.Context, dial dialFunc, token []byte, method 
 // Decode the v1 envelope strictly; keep numeric result values exact.
 func decodeResponse(raw []byte, status int, method string, token []byte, params *rpc.Params) (any, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
-	start, err := d.Token()
-	if err != nil || start != json.Delim('{') {
-		return nil, errResponse
-	}
 	var version int
 	var result, failure json.RawMessage
-	seen := make(map[string]bool)
-	for d.More() {
-		key, err := d.Token()
-		name, ok := key.(string)
-		if err != nil || !ok || seen[name] {
-			return nil, errResponse
-		}
-		seen[name] = true
+	err := rpc.DecodeObject(d, func(name string) error {
 		switch name {
 		case "version":
-			err = d.Decode(&version)
+			return d.Decode(&version)
 		case "result":
-			err = d.Decode(&result)
+			return d.Decode(&result)
 		case "error":
-			err = d.Decode(&failure)
-		default:
-			return nil, errResponse
+			return d.Decode(&failure)
 		}
-		if err != nil {
-			return nil, errResponse
-		}
-	}
+		return errResponse
+	})
 	// Exactly one of the two fields must be present.
-	if end, err := d.Token(); err != nil || end != json.Delim('}') || d.Decode(new(any)) != io.EOF ||
-		version != rpc.Version || seen["result"] == seen["error"] {
+	if err != nil || version != rpc.Version || (result == nil) == (failure == nil) {
 		return nil, errResponse
 	}
-	if seen["error"] {
+	if failure != nil {
 		remote, err := decodeError(failure)
 		if err != nil {
 			return nil, errResponse
 		}
 		// The HTTP status must match the error code.
-		if known, ok := remoteErrors[remote.Code]; ok && known.status == status {
-			return nil, remoteError{remote.Code, known.message}
+		if known, message := rpc.DescribeError(remote.Code); known != 0 && known == status {
+			return nil, remoteError{remote.Code, message}
 		}
 		return nil, errResponse
 	}
@@ -239,32 +206,17 @@ func decodeResponse(raw []byte, status int, method string, token []byte, params 
 // decodeError parses the error object and rejects unknown fields.
 func decodeError(raw []byte) (rpc.Error, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
-	start, err := d.Token()
-	if err != nil || start != json.Delim('{') {
-		return rpc.Error{}, errResponse
-	}
 	var remote rpc.Error
-	seen := map[string]bool{}
-	for d.More() {
-		key, err := d.Token()
-		name, ok := key.(string)
-		if err != nil || !ok || seen[name] {
-			return rpc.Error{}, errResponse
-		}
-		seen[name] = true
+	err := rpc.DecodeObject(d, func(name string) error {
 		switch name {
 		case "code":
-			err = d.Decode(&remote.Code)
+			return d.Decode(&remote.Code)
 		case "message":
-			err = d.Decode(&remote.Message)
-		default:
-			return rpc.Error{}, errResponse
+			return d.Decode(&remote.Message)
 		}
-		if err != nil {
-			return rpc.Error{}, errResponse
-		}
-	}
-	if end, err := d.Token(); err != nil || end != json.Delim('}') || d.Decode(new(any)) != io.EOF || remote.Code == "" || remote.Message == "" {
+		return errResponse
+	})
+	if err != nil || remote.Code == "" || remote.Message == "" {
 		return rpc.Error{}, errResponse
 	}
 	return remote, nil
@@ -273,7 +225,6 @@ func decodeError(raw []byte) (rpc.Error, error) {
 // Result types are determined by the public v1 contract. Additive result
 // fields are preserved, including exact JSON integers.
 // The envelope decoder has already isolated one complete JSON value.
-// Read names before insertion so duplicate keys cannot overwrite a result.
 func decodeResult(d *json.Decoder) (any, error) {
 	token, err := d.Token()
 	if err != nil {
@@ -282,22 +233,11 @@ func decodeResult(d *json.Decoder) (any, error) {
 	switch token {
 	case json.Delim('{'):
 		obj := make(map[string]any)
-		for d.More() {
-			key, err := d.Token()
-			name, ok := key.(string)
-			if err != nil || !ok {
-				return nil, errResponse
-			}
-			if _, exists := obj[name]; exists {
-				return nil, errResponse
-			}
-			value, err := decodeResult(d)
-			if err != nil {
-				return nil, err
-			}
-			obj[name] = value
-		}
-		if end, err := d.Token(); err != nil || end != json.Delim('}') {
+		err := rpc.DecodeFields(d, func(name string) (err error) {
+			obj[name], err = decodeResult(d)
+			return err
+		})
+		if err != nil {
 			return nil, errResponse
 		}
 		return obj, nil
@@ -322,7 +262,7 @@ func decodeResult(d *json.Decoder) (any, error) {
 // validResult checks that a result has the fields promised for its method and
 // corresponds to the request.
 func validResult(method string, value any, params *rpc.Params) bool {
-	if method == "peers" {
+	if method == rpc.MethodPeers {
 		peers, ok := value.([]any)
 		if !ok {
 			return false
@@ -340,19 +280,19 @@ func validResult(method string, value any, params *rpc.Params) bool {
 		return false
 	}
 	switch method {
-	case "status":
+	case rpc.MethodStatus:
 		_, peers := obj["Peers"].([]any)
 		return isString(obj["Network"]) && isString(obj["PeerID"]) && isUint(obj["Height"]) && peers
-	case "sync":
+	case rpc.MethodSync:
 		return isString(obj["State"]) && isUint(obj["LocalHeight"])
-	case "blockchain.info":
+	case rpc.MethodBlockchainInfo:
 		return isString(obj["Network"]) && isString(obj["ChainID"]) && isString(obj["Genesis"]) && isString(obj["Tip"]) && isUint(obj["Height"])
-	case "mempool.info":
+	case rpc.MethodMempoolInfo:
 		return isUint(obj["Transactions"]) && isUint(obj["UsedBytes"]) && isUint(obj["PendingBytes"]) && isUint(obj["Revision"])
-	case "stop":
+	case rpc.MethodStop:
 		stopping, ok := obj["Stopping"].(bool)
 		return ok && stopping
-	case "wallet.addresses":
+	case rpc.MethodWalletAddresses:
 		rows, ok := obj["Addresses"].([]any)
 		if !ok || !validPage(obj, len(rows), params) || !isUint(obj["Total"]) {
 			return false
@@ -367,7 +307,7 @@ func validResult(method string, value any, params *rpc.Params) bool {
 			}
 		}
 		return true
-	case "wallet.balance":
+	case rpc.MethodWalletBalance:
 		balance, ok := obj["Balance"].(map[string]any)
 		address := ""
 		if params != nil && params.Address != nil {
@@ -382,7 +322,7 @@ func validResult(method string, value any, params *rpc.Params) bool {
 			}
 		}
 		return true
-	case "wallet.history", "wallet.pending":
+	case rpc.MethodWalletHistory, rpc.MethodWalletPending:
 		rows, ok := obj["Records"].([]any)
 		if !ok || !walletTipResult(obj) || obj["Scope"] != "retained-and-cached" || !validPage(obj, len(rows), params) {
 			return false
@@ -393,9 +333,9 @@ func validResult(method string, value any, params *rpc.Params) bool {
 			}
 		}
 		return true
-	case "mining.status", "wallet.status":
+	case rpc.MethodMiningStatus, rpc.MethodWalletStatus:
 		enabled, ok := obj["Enabled"].(bool)
-		return ok && (method != "wallet.status" || !enabled || isString(obj["Mode"]))
+		return ok && (method != rpc.MethodWalletStatus || !enabled || isString(obj["Mode"]))
 	}
 	return false
 }

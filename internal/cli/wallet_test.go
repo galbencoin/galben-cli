@@ -88,8 +88,8 @@ func TestWalletCommands(t *testing.T) {
 				io.WriteString(w, `{"version":1,"error":{"code":"forbidden","message":"denied"}}`)
 				return
 			}
-			if remote, ok := remoteErrors[result]; ok {
-				w.WriteHeader(remote.status)
+			if status, _ := rpc.DescribeError(result); status != 0 {
+				w.WriteHeader(status)
 				io.WriteString(w, `{"version":1,"error":{"code":"`+result+`","message":"unavailable"}}`)
 				return
 			}

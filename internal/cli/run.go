@@ -30,7 +30,7 @@ const (
 )
 
 // usage is the help text.
-const usage = `Usage: galben-cli [options] command
+var usage = fmt.Sprintf(`Usage: galben-cli [options] command
 
 Options (before command):
   --socket PATH       Absolute private Unix RPC socket path (required)
@@ -39,7 +39,7 @@ Options (before command):
   --timeout DURATION  Total request timeout (default 8s, maximum 30s)
   --address ADDRESS   Owned address (wallet balance only)
   --offset N          Page offset (wallet addresses/history/pending, default 0)
-  --limit N           Page limit (wallet addresses/history/pending, default 100, 1-1000)
+  --limit N           Page limit (wallet addresses/history/pending, default %d, 1-%d)
   --help, -h          Show help without opening files or sockets
 
 Commands:
@@ -55,7 +55,7 @@ Commands:
   wallet balance     Global or per-address balance (wallet permission)
   wallet history     Retained and cached movements (wallet permission)
   wallet pending     Observed pending movements (wallet permission)
-`
+`, rpc.DefaultPageLimit, rpc.MaxPageLimit)
 
 // Run executes one command and returns the exit code of the process.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -77,7 +77,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 	flags.DurationVar(&timeout, "timeout", 8*time.Second, "")
 	flags.StringVar(&address, "address", "", "")
 	flags.IntVar(&offset, "offset", 0, "")
-	flags.IntVar(&limit, "limit", 100, "")
+	flags.IntVar(&limit, "limit", rpc.DefaultPageLimit, "")
 	flags.BoolVar(&help, "help", false, "")
 	flags.BoolVar(&help, "h", false, "")
 	if err := flags.Parse(args); err != nil {
@@ -142,7 +142,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 			code, message = ExitProtocol, errResponse.Error()
 		}
 		// The daemon may have received the request before the failure.
-		if method == "stop" {
+		if method == rpc.MethodStop {
 			message += "; stop outcome unknown; check daemon state before retrying"
 		}
 		return diagnostic(stderr, code, message)
@@ -170,17 +170,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, connect f
 // command converts the words of a command to an RPC method name. It returns
 // an empty text if the command does not exist.
 func command(args []string) string {
-	switch strings.Join(args, " ") {
-	case "status", "peers", "sync", "stop":
-		if len(args) == 1 {
-			return args[0]
-		}
-	case "blockchain info", "mempool info", "mining status", "wallet status", "wallet addresses", "wallet balance", "wallet history", "wallet pending":
-		if len(args) == 2 {
-			return args[0] + "." + args[1]
-		}
+	method := strings.Join(args, ".")
+	// A name with a dot must come from two words.
+	if rpc.RequiredPermission(method) == "" || len(args) != 1+strings.Count(method, ".") {
+		return ""
 	}
-	return ""
+	return method
 }
 
 // diagnostic prints an error message and returns the exit code.

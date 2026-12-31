@@ -92,11 +92,15 @@ func TestDecodeResponse(t *testing.T) {
 			t.Fatal("invalid response accepted")
 		}
 	}
-	for code, known := range remoteErrors {
+	for _, code := range []string{
+		"invalid_request", "unauthorized", "forbidden", "method_not_found", "page_too_large", "rate_limit",
+		"response_limit", "unavailable", "wallet_indexes_required", "wallet_backend_unavailable", "timeout",
+	} {
+		status, message := rpc.DescribeError(code)
 		raw, _ := json.Marshal(rpc.Response{Version: rpc.Version, Error: &rpc.Error{Code: code, Message: testToken}})
-		_, err := decodeResponse(raw, known.status, "status", []byte(testToken), nil)
+		_, err := decodeResponse(raw, status, "status", []byte(testToken), nil)
 		var remote remoteError
-		if !errors.As(err, &remote) || remote.code != code || strings.Contains(err.Error(), testToken) {
+		if !errors.As(err, &remote) || remote != (remoteError{code, message}) || strings.Contains(err.Error(), testToken) {
 			t.Fatal("invalid error mapping")
 		}
 	}
@@ -104,6 +108,8 @@ func TestDecodeResponse(t *testing.T) {
 		`{"version":1,"error":{"code":"forbidden","code":"forbidden","message":"denied"}}`,
 		`{"version":1,"error":{"code":"forbidden","message":"denied","extra":true}}`,
 		`{"version":1,"error":{"code":"forbidden","message":null}}`,
+		`{"version":1,"error":{"code":"unauthorized","message":"denied"}}`,
+		`{"version":1,"error":{"code":"unknown","message":"denied"}}`,
 	} {
 		if _, err := decodeResponse([]byte(raw), 403, "stop", []byte(testToken), nil); !errors.Is(err, errResponse) {
 			t.Fatal("invalid error accepted")

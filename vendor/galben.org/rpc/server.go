@@ -24,6 +24,8 @@ import (
 	"time"
 )
 
+// Protocol version, endpoint and limits. Exported values are part of the
+// contract with clients.
 const (
 	Version              = 1
 	Path                 = "/v1/rpc"
@@ -35,6 +37,7 @@ const (
 	maxRequestsPerSecond = 32
 )
 
+// Errors that a handler can return to select the public error code.
 var (
 	ErrUnavailable   = errors.New("RPC operation unavailable")
 	ErrInvalidParams = errors.New("invalid RPC parameters")
@@ -42,8 +45,10 @@ var (
 	ErrWalletBackend = errors.New("wallet backend unavailable or tip changed; retry")
 )
 
+// Permission is what one credential allows.
 type Permission string
 
+// Permissions are independent. None of them includes another.
 const (
 	Read   Permission = "read"
 	Stop   Permission = "stop"
@@ -51,6 +56,7 @@ const (
 	Wallet Permission = "wallet"
 )
 
+// Request is the JSON object sent by a client.
 type Request struct {
 	Version int     `json:"version"`
 	Method  string  `json:"method"`
@@ -65,8 +71,9 @@ type Params struct {
 	Limit   *int    `json:"limit,omitempty"`
 }
 
+// Page returns the requested page, with the defaults for omitted values.
 func (p *Params) Page() (offset, limit int) {
-	limit = 100
+	limit = DefaultPageLimit
 	if p != nil {
 		if p.Offset != nil {
 			offset = *p.Offset
@@ -78,10 +85,6 @@ func (p *Params) Page() (offset, limit int) {
 	return
 }
 
-func pageMethod(method string) bool {
-	return method == "wallet.addresses" || method == "wallet.history" || method == "wallet.pending"
-}
-
 // ValidateParams is also used by the CLI before opening a socket.
 func ValidateParams(method string, p *Params) error {
 	if p == nil {
@@ -89,12 +92,12 @@ func ValidateParams(method string, p *Params) error {
 	}
 	if pageMethod(method) {
 		offset, limit := p.Page()
-		if p.Address != nil || offset < 0 || limit < 1 || limit > 1000 {
+		if p.Address != nil || offset < 0 || limit < 1 || limit > MaxPageLimit {
 			return ErrInvalidParams
 		}
 		return nil
 	}
-	if method != "wallet.balance" || p.Offset != nil || p.Limit != nil {
+	if method != MethodWalletBalance || p.Offset != nil || p.Limit != nil {
 		return ErrInvalidParams
 	}
 	if p.Address != nil {
@@ -116,49 +119,43 @@ func ValidateParams(method string, p *Params) error {
 	return nil
 }
 
+// decodeParams rejects duplicate, unknown and null values.
 func decodeParams(raw json.RawMessage) (*Params, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
-	start, err := d.Token()
-	if err != nil || start != json.Delim('{') {
-		return nil, ErrInvalidParams
-	}
 	p := &Params{}
-	seen := make(map[string]bool)
-	for d.More() {
-		key, err := d.Token()
-		name, ok := key.(string)
-		if err != nil || !ok || seen[name] {
-			return nil, ErrInvalidParams
-		}
-		seen[name] = true
+	err := DecodeObject(d, func(name string) error {
+		var present bool
+		var err error
 		switch name {
 		case "address":
-			if d.Decode(&p.Address) != nil || p.Address == nil {
-				return nil, ErrInvalidParams
-			}
+			err = d.Decode(&p.Address)
+			present = p.Address != nil
 		case "offset":
-			if d.Decode(&p.Offset) != nil || p.Offset == nil {
-				return nil, ErrInvalidParams
-			}
+			err = d.Decode(&p.Offset)
+			present = p.Offset != nil
 		case "limit":
-			if d.Decode(&p.Limit) != nil || p.Limit == nil {
-				return nil, ErrInvalidParams
-			}
-		default:
-			return nil, ErrInvalidParams
+			err = d.Decode(&p.Limit)
+			present = p.Limit != nil
 		}
-	}
-	if end, err := d.Token(); err != nil || end != json.Delim('}') || d.Decode(new(any)) != io.EOF {
+		if err != nil || !present {
+			return ErrInvalidParams
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, ErrInvalidParams
 	}
 	return p, nil
 }
 
+// Error is the public description of a failed request.
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
+// Response is the JSON object returned to a client. It has either a result or
+// an error.
 type Response struct {
 	Version int    `json:"version"`
 	Result  any    `json:"result,omitempty"`
@@ -171,6 +168,7 @@ type Credentials struct {
 	hashes map[Permission][32]byte
 }
 
+// validToken checks the text format of a token.
 func validToken(s string) bool {
 	if len(s) != 64 || strings.ToLower(s) != s {
 		return false
@@ -179,6 +177,8 @@ func validToken(s string) bool {
 	return err == nil
 }
 
+// NewCredentials checks the tokens and keeps only their hashes. The read
+// token is mandatory.
 func NewCredentials(tokens map[Permission]string) (Credentials, error) {
 	c := Credentials{hashes: make(map[Permission][32]byte)}
 	for role, token := range tokens {
@@ -202,36 +202,20 @@ func NewCredentials(tokens map[Permission]string) (Credentials, error) {
 // DecodeCredentials rejects duplicate/unknown fields and trailing data.
 func DecodeCredentials(raw []byte) (Credentials, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
-	start, err := d.Token()
-	if err != nil || start != json.Delim('{') {
-		return Credentials{}, errors.New("invalid RPC credentials")
-	}
 	tokens := make(map[Permission]string)
-	for d.More() {
-		k, err := d.Token()
-		name, ok := k.(string)
-		if err != nil || !ok {
-			return Credentials{}, errors.New("invalid RPC credentials")
-		}
-		role := Permission(name)
-		if _, ok := tokens[role]; ok {
-			return Credentials{}, errors.New("invalid RPC credentials")
-		}
+	err := DecodeObject(d, func(name string) error {
 		var token string
-		if d.Decode(&token) != nil {
-			return Credentials{}, errors.New("invalid RPC credentials")
-		}
-		tokens[role] = token
-	}
-	if end, err := d.Token(); err != nil || end != json.Delim('}') {
-		return Credentials{}, errors.New("invalid RPC credentials")
-	}
-	if d.Decode(new(any)) != io.EOF {
+		err := d.Decode(&token)
+		tokens[Permission(name)] = token
+		return err
+	})
+	if err != nil {
 		return Credentials{}, errors.New("invalid RPC credentials")
 	}
 	return NewCredentials(tokens)
 }
 
+// authenticate returns the permission of a request, or an empty value.
 func (c Credentials) authenticate(header string) Permission {
 	token, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok || !validToken(token) {
@@ -239,26 +223,14 @@ func (c Credentials) authenticate(header string) Permission {
 	}
 	hash := sha256.Sum256([]byte(token))
 	var role Permission
+	// Compare with every hash in constant time, to reveal nothing about the
+	// tokens.
 	for p, h := range c.hashes {
 		if subtle.ConstantTimeCompare(hash[:], h[:]) == 1 {
 			role = p
 		}
 	}
 	return role
-}
-
-func required(method string) Permission {
-	switch method {
-	case "status", "peers", "sync", "blockchain.info", "mempool.info":
-		return Read
-	case "stop":
-		return Stop
-	case "mining.status":
-		return Mining
-	case "wallet.status", "wallet.addresses", "wallet.balance", "wallet.history", "wallet.pending":
-		return Wallet
-	}
-	return ""
 }
 
 // Handler must return promptly on cancellation. Stop is delivered separately
@@ -269,6 +241,7 @@ type Handler func(context.Context, string) (any, error)
 // Handler remains available for existing parameterless providers.
 type RequestHandler func(context.Context, Request) (any, error)
 
+// Config describes the server. RequestHandler takes precedence over Handler.
 type Config struct {
 	Socket         string
 	Credentials    Credentials
@@ -278,6 +251,8 @@ type Config struct {
 	Stop           func()
 }
 
+// Server is a running RPC server. The pending map holds the connections that
+// have not sent a request yet.
 type Server struct {
 	http     *http.Server
 	listener *limitedListener
@@ -318,6 +293,7 @@ func ValidateSocket(path string) error {
 	return nil
 }
 
+// Start creates the socket and serves requests in the background.
 func Start(c Config) (*Server, error) {
 	if (c.Handler == nil && c.RequestHandler == nil) || c.Timeout <= 0 || c.Timeout > 30*time.Second || len(c.Credentials.hashes) == 0 {
 		return nil, errors.New("invalid RPC configuration")
@@ -329,6 +305,8 @@ func Start(c Config) (*Server, error) {
 	if err != nil {
 		return nil, errors.New("RPC socket listen failed")
 	}
+	// The server removes the socket itself, after checking that it is its
+	// own.
 	l.SetUnlinkOnClose(false)
 	info, err := os.Lstat(c.Socket)
 	if err != nil {
@@ -378,6 +356,8 @@ func (s *Server) trackPending(c net.Conn, state http.ConnState) {
 	s.mu.Unlock()
 }
 
+// removeSocket removes the socket only if it is still the file that this
+// server created.
 func removeSocket(path string, info os.FileInfo) error {
 	if info == nil {
 		return nil
@@ -395,8 +375,10 @@ func removeSocket(path string, info os.FileInfo) error {
 	return nil
 }
 
+// Done closes when the listener stops, whether or not Close was called.
 func (s *Server) Done() <-chan struct{} { return s.done }
 
+// Close cancels the requests, waits for the handlers and removes the socket.
 func (s *Server) Close() error {
 	s.once.Do(func() {
 		s.mu.Lock()
@@ -405,6 +387,7 @@ func (s *Server) Close() error {
 		s.pending = nil
 		s.mu.Unlock()
 		s.cancel()
+		// Close first the connections that have nothing to answer.
 		for c := range pending {
 			c.Close()
 		}
@@ -426,30 +409,48 @@ func (s *Server) Close() error {
 	return s.closeErr
 }
 
-func failure(w http.ResponseWriter, status int, code, message string) {
-	writeResponse(w, status, Response{Version: Version, Error: &Error{code, message}}, "")
+// errorResponse describes an error code with its fixed message.
+func errorResponse(code string) (int, Response) {
+	status, message := DescribeError(code)
+	return status, Response{Version: Version, Error: &Error{code, message}}
 }
 
+// failure sends an error response.
+func failure(w http.ResponseWriter, code string) {
+	status, reply := errorResponse(code)
+	writeResponse(w, status, reply, "")
+}
+
+// invalidParams sends the error of a request whose parameters are wrong.
+func invalidParams(w http.ResponseWriter) {
+	status, reply := errorResponse(CodeInvalidRequest)
+	reply.Error.Message = ErrInvalidParams.Error()
+	writeResponse(w, status, reply, "")
+}
+
+// writeResponse encodes and sends a response within the size limit. It
+// returns true only if a successful response was written completely.
 func writeResponse(w http.ResponseWriter, status int, reply Response, method string) bool {
 	if status == http.StatusOK {
 		result, err := json.Marshal(reply.Result)
 		if err != nil {
-			failure(w, 500, "response_limit", "RPC response unavailable")
+			failure(w, CodeResponseLimit)
 			return false
 		}
 		if bytes.Equal(result, []byte("null")) {
-			failure(w, 503, "unavailable", "RPC operation unavailable")
+			failure(w, CodeUnavailable)
 			return false
 		}
 		reply.Result = json.RawMessage(result)
 	}
 	raw, err := json.Marshal(reply)
-	if err == nil && len(raw) > MaxResponseBytes && pageMethod(method) {
-		status = http.StatusRequestEntityTooLarge
-		raw = []byte(`{"version":1,"error":{"code":"page_too_large","message":"RPC page too large; request fewer records"}}`)
-	} else if err != nil || len(raw) > MaxResponseBytes {
-		status = http.StatusInternalServerError
-		raw = []byte(`{"version":1,"error":{"code":"response_limit","message":"RPC response unavailable"}}`)
+	if err != nil || len(raw) > MaxResponseBytes {
+		code := CodeResponseLimit
+		if err == nil && pageMethod(method) {
+			code = CodePageTooLarge
+		}
+		status, reply = errorResponse(code)
+		raw, _ = json.Marshal(reply)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -458,7 +459,10 @@ func writeResponse(w http.ResponseWriter, status int, reply Response, method str
 	return err == nil && status == http.StatusOK
 }
 
+// serve processes one request. The checks go from the cheapest one to the
+// most expensive one, and authentication precedes any parsing.
 func (s *Server) serve(c Config, w http.ResponseWriter, r *http.Request) {
+	// The rate limit also counts requests without a valid credential.
 	s.mu.Lock()
 	now := time.Now()
 	if now.Sub(s.window) >= time.Second {
@@ -469,82 +473,66 @@ func (s *Server) serve(c Config, w http.ResponseWriter, r *http.Request) {
 	limited := s.requests > maxRequestsPerSecond || s.closed
 	s.mu.Unlock()
 	if limited {
-		failure(w, 429, "rate_limit", "RPC request limit reached")
+		failure(w, CodeRateLimit)
 		return
 	}
 	role := c.Credentials.authenticate(r.Header.Get("Authorization"))
 	if role == "" || len(r.Header.Values("Authorization")) != 1 {
-		failure(w, 401, "unauthorized", "RPC authentication required")
+		failure(w, CodeUnauthorized)
 		return
 	}
 	if r.Method != "POST" || r.URL.Path != Path || r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/json" {
-		failure(w, 400, "invalid_request", "Invalid RPC request")
+		failure(w, CodeInvalidRequest)
 		return
 	}
 	// Parse object keys explicitly to reject duplicates and unknown fields.
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxRequestBytes))
 	var req Request
 	var rawParams json.RawMessage
-	start, err := d.Token()
-	if err != nil || start != json.Delim('{') {
-		failure(w, 400, "invalid_request", "Invalid RPC request")
-		return
-	}
-	seen := make(map[string]bool)
-	for d.More() {
-		key, err := d.Token()
-		name, ok := key.(string)
-		if err != nil || !ok || seen[name] {
-			failure(w, 400, "invalid_request", "Invalid RPC request")
-			return
-		}
-		seen[name] = true
+	err := DecodeObject(d, func(name string) error {
 		switch name {
 		case "version":
-			err = d.Decode(&req.Version)
+			return d.Decode(&req.Version)
 		case "method":
-			err = d.Decode(&req.Method)
+			return d.Decode(&req.Method)
 		case "params":
-			err = d.Decode(&rawParams)
-		default:
-			err = errors.New("unknown field")
+			return d.Decode(&rawParams)
 		}
-		if err != nil {
-			failure(w, 400, "invalid_request", "Invalid RPC request")
-			return
-		}
-	}
-	if end, err := d.Token(); err != nil || end != json.Delim('}') || d.Decode(new(any)) != io.EOF || req.Version != Version || req.Method == "" {
-		failure(w, 400, "invalid_request", "Invalid RPC request")
+		return errors.New("unknown field")
+	})
+	if err != nil || req.Version != Version || req.Method == "" {
+		failure(w, CodeInvalidRequest)
 		return
 	}
-	permission := required(req.Method)
+	permission := RequiredPermission(req.Method)
 	if permission == "" {
-		failure(w, 404, "method_not_found", "Unknown RPC method")
+		failure(w, CodeMethodNotFound)
 		return
 	}
 	if role != permission {
-		failure(w, 403, "forbidden", "RPC permission denied")
+		failure(w, CodeForbidden)
 		return
 	}
-	if seen["params"] {
+	if rawParams != nil {
 		req.Params, err = decodeParams(rawParams)
 		if err != nil || ValidateParams(req.Method, req.Params) != nil {
-			failure(w, 400, "invalid_request", "Invalid RPC parameters")
+			invalidParams(w)
 			return
 		}
 	}
+	// Reject the request instead of waiting when all the slots are busy.
 	select {
 	case s.calls <- struct{}{}:
 	default:
-		failure(w, 429, "rate_limit", "RPC request limit reached")
+		failure(w, CodeRateLimit)
 		return
 	}
+	// Register the operation so that Close waits for it.
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		<-s.calls
-		failure(w, 503, "unavailable", "RPC operation unavailable")
+		failure(w, CodeUnavailable)
 		return
 	}
 	s.workers.Add(1)
@@ -555,11 +543,12 @@ func (s *Server) serve(c Config, w http.ResponseWriter, r *http.Request) {
 		value any
 		err   error
 	}
+	// The buffer lets the handler finish even if nobody is waiting for it.
 	result := make(chan outcome, 1)
 	go func() {
 		defer s.workers.Done()
 		defer func() { <-s.calls }()
-		if req.Method == "stop" {
+		if req.Method == MethodStop {
 			if c.Stop == nil {
 				result <- outcome{err: ErrUnavailable}
 			} else {
@@ -571,7 +560,7 @@ func (s *Server) serve(c Config, w http.ResponseWriter, r *http.Request) {
 		var err error
 		if c.RequestHandler != nil {
 			value, err = c.RequestHandler(ctx, req)
-		} else if pageMethod(req.Method) || req.Method == "wallet.balance" {
+		} else if pageMethod(req.Method) || req.Method == MethodWalletBalance {
 			err = ErrUnavailable
 		} else {
 			value, err = c.Handler(ctx, req.Method)
@@ -580,9 +569,9 @@ func (s *Server) serve(c Config, w http.ResponseWriter, r *http.Request) {
 	}()
 	cancelled := func() {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			failure(w, 504, "timeout", "RPC request timed out")
+			failure(w, CodeTimeout)
 		} else {
-			failure(w, 503, "unavailable", "RPC operation unavailable")
+			failure(w, CodeUnavailable)
 		}
 	}
 	select {
@@ -596,22 +585,24 @@ func (s *Server) serve(c Config, w http.ResponseWriter, r *http.Request) {
 		if res.err != nil {
 			switch {
 			case errors.Is(res.err, ErrInvalidParams):
-				failure(w, 400, "invalid_request", "Invalid RPC parameters")
+				invalidParams(w)
 			case errors.Is(res.err, ErrWalletIndexes):
-				failure(w, 503, "wallet_indexes_required", ErrWalletIndexes.Error())
+				failure(w, CodeWalletIndexesRequired)
 			case errors.Is(res.err, ErrWalletBackend):
-				failure(w, 503, "wallet_backend_unavailable", ErrWalletBackend.Error())
+				failure(w, CodeWalletBackendUnavailable)
 			default:
-				failure(w, 503, "unavailable", "RPC operation unavailable")
+				failure(w, CodeUnavailable)
 			}
 			return
 		}
-		if writeResponse(w, 200, Response{Version: Version, Result: res.value}, req.Method) && req.Method == "stop" {
+		// Stop only after the client has received its confirmation.
+		if writeResponse(w, 200, Response{Version: Version, Result: res.value}, req.Method) && req.Method == MethodStop {
 			c.Stop()
 		}
 	}
 }
 
+// limitedListener limits the number of open connections.
 type limitedListener struct {
 	net.Listener
 	slots chan struct{}
@@ -619,6 +610,7 @@ type limitedListener struct {
 	once  sync.Once
 }
 
+// Accept waits for a free slot before accepting a connection.
 func (l *limitedListener) Accept() (net.Conn, error) {
 	select {
 	case l.slots <- struct{}{}:
@@ -632,15 +624,19 @@ func (l *limitedListener) Accept() (net.Conn, error) {
 	}
 	return &limitedConn{Conn: c, release: func() { <-l.slots }}, nil
 }
+
+// Close also wakes a call to Accept that is waiting for a slot.
 func (l *limitedListener) Close() error {
 	l.once.Do(func() { close(l.done) })
 	return l.Listener.Close()
 }
 
+// limitedConn releases its slot when it is closed.
 type limitedConn struct {
 	net.Conn
 	once    sync.Once
 	release func()
 }
 
+// Close can be called several times, but it releases the slot only once.
 func (c *limitedConn) Close() error { err := c.Conn.Close(); c.once.Do(c.release); return err }

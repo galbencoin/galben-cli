@@ -148,6 +148,15 @@ host supplies the results.
 | `DecodeCredentials`, `NewCredentials` | Parse and check the tokens |
 | `ValidateSocket` | Checks a socket path without creating anything |
 | `ValidateParams` | Checks the parameters of a method. Clients can use it before sending. |
+| `MethodStatus` and the other `Method` constants | Names of the methods |
+| `RequiredPermission` | Permission that a method needs, or an empty value for an unknown method |
+| `DefaultPageLimit`, `MaxPageLimit` | Limits of the methods that return pages |
+| `CodeInvalidRequest` and the other `Code` constants | Error codes |
+| `DescribeError` | HTTP status and fixed message of an error code |
+| `DecodeObject`, `DecodeFields` | Read a JSON object and reject repeated names |
+
+The server, `galben-cli` and `galben-daemon` share these definitions. A new
+method, limit or error code is declared once, in `contract.go`.
 
 `Config` requires a socket path, credentials, a positive timeout of at most
 30 seconds and a `RequestHandler`. The older `Handler` type remains available
@@ -167,12 +176,114 @@ listener termination, shutdown errors and failures to inspect or remove
 the server's own socket. Repeated calls return the same outcome. An absent
 or replaced path is left alone.
 
+## Flow
+
+Every request goes through these steps. The first one that fails gives the response.
+
+```text
+connection slot (16) -> rate limit (32 per second) -> token -> method, path and headers
+  -> strict JSON -> known method -> permission -> parameters
+  -> operation slot (8) -> RequestHandler with a deadline -> response up to 1 MiB
+  -> Config.Stop, only after a stop response has been written
+```
+
+## Ports and adapters
+
+| Port | Direction | Adapter |
+| --- | --- | --- |
+| `RequestHandler` | Outbound | `rpcRequestHandler` in `galben-daemon`, which queries the node and the wallet |
+| `Handler` | Outbound | Older form without parameters |
+| `Stop func()` | Outbound | The daemon cancels its main context |
+| `POST /v1/rpc` over a Unix socket | Inbound | `galben-cli`, or any HTTP client with Unix socket support |
+
+There is no TCP port. The tests use a loopback listener that production code cannot select.
+
+## Example
+
+This program serves one method. Save it outside this directory, in a module that requires `galben.org/rpc`:
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"time"
+
+	"galben.org/rpc"
+)
+
+func main() {
+	raw, err := os.ReadFile("/private/galben/rpc-credentials.json")
+	if err != nil {
+		log.Fatal(err)
+	}
+	credentials, err := rpc.DecodeCredentials(raw)
+	if err != nil {
+		log.Fatal(err)
+	}
+	stop := make(chan struct{})
+	server, err := rpc.Start(rpc.Config{
+		Socket:      "/private/galben/rpc.sock",
+		Credentials: credentials,
+		Timeout:     3 * time.Second,
+		RequestHandler: func(_ context.Context, r rpc.Request) (any, error) {
+			if r.Method == rpc.MethodMempoolInfo {
+				return map[string]int{"Transactions": 0, "UsedBytes": 0, "PendingBytes": 0, "Revision": 1}, nil
+			}
+			return nil, rpc.ErrUnavailable
+		},
+		Stop: func() { close(stop) },
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	select {
+	case <-stop:
+	case <-server.Done():
+	}
+	if err := server.Close(); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+Create the private directory, one token per permission and the credentials file:
+
+```sh
+umask 077
+mkdir -p /private/galben
+cd /private/galben
+for role in read stop mining wallet; do openssl rand -hex 32 > "$role.token"; done
+printf '{"read":"%s","stop":"%s","mining":"%s","wallet":"%s"}\n' \
+  "$(cat read.token)" "$(cat stop.token)" "$(cat mining.token)" "$(cat wallet.token)" \
+  > rpc-credentials.json
+```
+
+Each `*.token` file is also valid for the `--token-file` option of `galben-cli`. With `curl`, read the header from a private file so that the token does not appear in the process list:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat read.token)" > read.header
+curl --silent --unix-socket /private/galben/rpc.sock \
+  --header @read.header --header 'Content-Type: application/json' \
+  --data '{"version":1,"method":"mempool.info"}' http://local/v1/rpc
+```
+
 ## Requirements
 
 - Go 1.27.4 or later, as specified in `go.mod`.
 - A Unix system for the server. `Start` fails on Windows.
 
 The module uses only the Go standard library.
+
+## Build
+
+This is a library, so `go build` only checks that it compiles:
+
+```sh
+GOWORK=off go build ./...
+```
 
 ## Testing
 

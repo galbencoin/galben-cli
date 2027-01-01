@@ -133,9 +133,9 @@ Wait until the node is synchronized. The exit code distinguishes a daemon that i
 set -u
 cli() { ./galben-cli --socket /private/a/rpc.sock --token-file /private/a/read.token --json "$@"; }
 while :; do
-    result=$(cli sync) || { code=$?; echo "galben-cli failed with code $code" >&2; exit "$code"; }
+    result=$(cli status) || { code=$?; echo "galben-cli failed with code $code" >&2; exit "$code"; }
     printf '%s\n' "$result"
-    case $result in *'"State": "Synced"'*) exit 0 ;; esac
+    case $result in *'"Synchronized": true'*) exit 0 ;; esac
     sleep 5
 done
 ```

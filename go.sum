@@ -1,5 +1,5 @@
-galben.org/rpc v1.0.1-0.20270101014843-5eab7bd253c9 h1:iGDuA3nWnwBpACnam9e71F2tda2EAhpdosdDnJz0Ii4=
-galben.org/rpc v1.0.1-0.20270101014843-5eab7bd253c9/go.mod h1:YfzlRL+ckR3hN/PTGi4OxfWoe7Bpi16SCQIcixrRVHk=
+galben.org/rpc v1.0.1-0.20270101115212-0a6ea16fb76a h1:HyjZMbokgvkLAptgiS+jGXbqTs+1uoB9gU0jH6LWMoY=
+galben.org/rpc v1.0.1-0.20270101115212-0a6ea16fb76a/go.mod h1:YfzlRL+ckR3hN/PTGi4OxfWoe7Bpi16SCQIcixrRVHk=
 github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyUc+g=
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=

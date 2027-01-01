@@ -1,2 +1,5 @@
 galben-cli
 .history/vendor/
+/.history/
+/vendor/
+/dist/
